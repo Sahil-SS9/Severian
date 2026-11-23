@@ -472,6 +472,39 @@ exact hash recorded in the evidence file and ticked here at wave close-out).
 RED-first on SQLite and live PG; forgery pins added. Wave gate (§3.9) pending.
 Evidence: `~/docs/severian-programme/evidence/must-should-2026-11-20/M0.md`.
 
+## W-20 — Assistant lines can resurface as evidence (self-citation)  (SHOULD)
+
+**Source:** community question 23/11/26 ("can the agent cite its own earlier
+wrong answer as a fact?"); confirmed in code at 765cc51 (v0.6.5) and seen live
+in Hermes recall on this rig.
+
+**What is already safe:** user-fact extraction is user-only
+(`application/userfacts.py` `user_text`, Mem0 rule); dreaming never reads S1
+message units (0.6.5); conflicts compare a speaker only with itself
+(`conflicts.py`); truth resolution will not close a fact from a turn with a
+long assistant reply (`truthresolution.py` MAX_ASSISTANT_WORDS); reply trim
+drops assistant replies before user words (`replytrim.py`).
+
+**The gap:** with S1 (`SEVERIAN_MESSAGE_UNITS`) on, assistant units are indexed
+and ranked the same as user units (no role weighting in `retrieval.py`). An
+earlier wrong assistant reply can come back as evidence and be repeated. It
+never becomes a stored fact, and correct/forget still remove it. The Hermes
+memory-context wrapper also labels all recall "authoritative", including
+assistant lines.
+
+**What:** behind a new off-by-default switch:
+1. rank assistant units below user units, except when the question asks what
+   was said (reuse `replytrim.asks_what_was_said`);
+2. label assistant units in returned context as the assistant's unconfirmed
+   words;
+3. benchmark on/off before release (some answers only live in replies, see the
+   replytrim 0.3.8 lesson); search output byte-identical with the switch off;
+4. separately (Hermes side, not Severian): soften the "authoritative" wording
+   on recalled assistant lines.
+
+**Status:** should — captured 23/11, owner wants it in an upcoming release. Not
+started.
+
 ---
 
 ### Triage table (updated 20/11/26 — owner direction: Must + Should proceed to
@@ -498,3 +531,4 @@ Evidence: `~/docs/severian-programme/evidence/must-should-2026-11-20/M0.md`.
 | W-17 | dashboard UI/UX rescope | low | COULD — captured 20/11, stale card needs rescope; D4 pending | C5 |
 | W-18 | stored trust tiers | low | COULD — captured 20/11, only on S2/M6 demonstrated need | C6 |
 | W-19 | snapshot import rejects real stores | high | MUST M0 — BUILT (5c36950); WAVE GATE PASS at ec719e8 | M0 / REV MG-1 |
+| W-20 | assistant lines resurface as evidence (self-citation) | medium | SHOULD — captured 23/11, target an upcoming release; not started | — |
