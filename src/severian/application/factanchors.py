@@ -69,8 +69,12 @@ def pasted(message: str) -> bool:
 def grounded(fact: str, message: str) -> bool:
     """True when ``message`` is not pasted text and every anchor of ``fact`` appears in it (case,
     possessive and dots ignored)."""
-    if pasted(message):
-        return False
+    return not pasted(message) and holds(fact, message)
+
+
+def holds(fact: str, message: str) -> bool:
+    """True when every anchor of ``fact`` appears in ``message`` (case, possessive, dots and a plural
+    ``s`` ignored). Unlike :func:`grounded` it says nothing about whether the message was pasted."""
     wanted = anchors(fact)
     if not wanted:
         return True

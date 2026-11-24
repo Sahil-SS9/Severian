@@ -123,12 +123,23 @@ now reachable two ways, both behind `SEVERIAN_DREAMING` (off by default):
 
 - **One pass, on demand:** `severian dream --mode <m> <scope flags>`. Dry run by default — it
   prints the plan and writes nothing, and calls no model. `--confirm` carries the pass out.
-  Modes: `consolidate`, `curate`, `retention`, `retention-archive`, `contradictions`.
+  Modes: `consolidate`, `curate`, `retention`, `retention-archive`, `contradictions`, `replay`.
 - **The worker tick:** `severian work --dream-tenant T --dream-profile P` queues one `dream` job
   per (active scope, tick mode) and then runs them. The tick queues `consolidate`, `curate` and
   `contradictions` only: retention and retention-archive stay explicit operator actions. It cannot
   queue a mode twice — `enqueue_job` is idempotent on (kind, payload) — so a second tick queues
   nothing. No cron is created or enabled by this release.
+
+**Replay check (`replay`).** The other passes compare memories with each other, so a memory that was
+wrong when it was written stays trusted. `replay` goes back to the evidence: it reads the saved turns
+each active memory names as its sources, and the turns the user wrote later, and reports four
+verdicts — `orphaned` (no live source turn is left, yet the memory is active), `unsupported` (a
+`user_fact`'s names and numbers appear in none of its source turns), `assistant_said` (they appear
+only in the assistant's reply, never in what the user said) and `outdated` (a later turn ends or
+replaces it under the truth-resolution rules, and nothing closed it). It is deterministic, calls no
+model and changes no memory: with `--confirm` it writes one `replay_review` marker and an audit row
+of ids and verdicts. Correction stays with `correct` / `forget`. It is not in the tick's default
+modes; queue it explicitly.
 
 **Code decides, a model may only write.** Every candidate pair is classified deterministically as a
 *duplicate* (supersede the older head), a *contradiction* (reported, never resolved), a

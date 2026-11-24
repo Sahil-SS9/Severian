@@ -34,8 +34,9 @@ from severian.domain.models import Job, Scope
 #: The job kind the worker claims in its dream pass.
 DREAM_JOB = "dream"
 #: Every mode ``_derive`` understands.
-DREAM_MODES = ("consolidate", "curate", "retention", "retention-archive", "contradictions")
-#: What the tick queues by default: the non-destructive, model-free passes.
+DREAM_MODES = ("consolidate", "curate", "retention", "retention-archive", "contradictions", "replay")
+#: What the tick queues by default: the non-destructive, model-free passes. ``replay`` is opt-in until it has
+#: been measured on a real store (it reads every saved turn of the scope).
 DEFAULT_TICK_MODES = ("consolidate", "curate", "contradictions")
 _TRUE = {"1", "true", "yes", "on"}
 

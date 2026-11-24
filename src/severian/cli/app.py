@@ -32,6 +32,7 @@ from severian.application.dreaming import (
     RetentionPolicyService,
 )
 from severian.application.dreamqueue import DREAM_MODES, dreaming_enabled
+from severian.application.dreamreplay import ReplayCheckService
 from severian.application.dreamwriter import DreamWriter
 from severian.application.eventtime import parse_time
 from severian.application.markers import MARKER_KINDS
@@ -469,7 +470,7 @@ def dream(
     agent: str = typer.Option(..., "--agent"),
     session: str = typer.Option(..., "--session"),
     mode: str = typer.Option(
-        ..., "--mode", help="consolidate | curate | retention | retention-archive | contradictions"
+        ..., "--mode", help="consolidate | curate | retention | retention-archive | contradictions | replay"
     ),
     policy: str = typer.Option("", "--policy", help="JSON retention policy (retention modes only)."),
     confirm: bool = typer.Option(
@@ -484,7 +485,8 @@ def dream(
     The pass is deterministic: code decides what is a duplicate, a restatement or a contradiction
     (``dreamtriage``). With ``--confirm`` a consolidation supersedes the older duplicate heads and
     writes one summary per merged group, curation writes its review marker and report, retention
-    writes its plan and archives only if asked. Without it the same plan is printed and nothing is
+    writes its plan and archives only if asked, replay writes its review marker and report (it checks
+    memories against the turns they came from and changes none). Without it the same plan is printed and nothing is
     written, and no model is called. The command refuses to run while ``SEVERIAN_DREAMING`` is off.
     """
     _require_dreaming()
@@ -526,6 +528,12 @@ def dream(
             )
             payload.update(archived.summary())
             payload["archived_candidates"] = list(archived.archived_ids)
+        elif mode == "replay":
+            replay = ReplayCheckService(bundle.repository).check(
+                scope, exclude_kinds=MARKER_KINDS, dry_run=not confirm
+            )
+            payload.update(replay.summary())
+            payload["findings_detail"] = [finding.as_dict() for finding in replay.findings]
         else:  # contradictions
             pairs = ContradictionScanService(bundle.repository).scan(scope, exclude_kinds=MARKER_KINDS)
             payload.update(

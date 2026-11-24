@@ -130,7 +130,8 @@ severian dream ... --mode consolidate --confirm    # carries it out
 Modes: `consolidate` (supersede older duplicate heads, one merge summary per group),
 `curate` (score, propose, write the review marker and its report), `retention` (report candidates
 for a policy), `retention-archive` (opt-in: archive them; the plan is written to audit first),
-`contradictions` (report only). `--policy '{"max_age_days": 365}'` applies to the retention modes.
+`contradictions` (report only), `replay` (report memories their source turns or later turns do not
+back: `orphaned`, `unsupported`, `assistant_said`, `outdated`; changes nothing). `--policy '{"max_age_days": 365}'` applies to the retention modes.
 
 **The worker tick** queues `consolidate`, `curate` and `contradictions` for every active scope of
 one profile and then runs them:

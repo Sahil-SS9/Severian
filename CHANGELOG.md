@@ -3,6 +3,19 @@
 All notable changes to Severian. Dates are release dates (YYYY-MM-DD). Behaviour switches named here are environment
 variables; see the Configuration table in the [README](README.md).
 
+## [Unreleased]
+
+### Added
+- **Replay check: memories are checked against the turns they came from.** A memory written in the moment can
+  be wrong (filed under the wrong message, or taken from the assistant's words) and then stay trusted, because
+  the other dream passes only compare memories with each other. The new `replay` dream mode reads each active
+  memory's source turns and the user's later turns, and reports `orphaned`, `unsupported`, `assistant_said` and
+  `outdated` memories. It calls no model and changes no memory; with `--confirm` it writes one `replay_review`
+  marker (kept out of search like the other markers) and an audit row of ids and verdicts. Opt-in: not queued by
+  the worker tick by default. On a copy of the live main scope it checked 29,924 memories in about 10 seconds
+  (under 0.5 GB) and found nothing to report. Dates the store adds when saving are ignored in the comparison
+  (`datestamps.undated`); without that, 12 correctly dated facts were reported as unsupported.
+
 ## [0.6.5] - 2026-11-23
 
 ### Fixed

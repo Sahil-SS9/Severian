@@ -175,3 +175,16 @@ def test_the_work_tick_queues_and_runs(store, monkeypatch: pytest.MonkeyPatch) -
     assert payload["dream_scopes"] == 1
     assert payload["dream_processed"] == len(payload["dream_jobs"]) == 3
     assert payload["dream_failed"] == 0
+
+
+def test_replay_reports_through_the_cli_and_writes_only_with_confirm(store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The replay mode is wired end to end: a dry run reports, ``--confirm`` writes its one marker."""
+    monkeypatch.setenv("SEVERIAN_DREAMING", "1")
+    dry = invoke(store, "--mode", "replay")
+    assert dry.exit_code == 0, dry.output
+    plan = json.loads(dry.output)
+    assert plan["mode"] == "replay" and plan["dry_run"] is True and plan["memories_checked"] == 2
+    assert plan["review_markers"] == 0 and isinstance(plan["findings_detail"], list)
+    done = invoke(store, "--mode", "replay", "--confirm")
+    assert done.exit_code == 0, done.output
+    assert json.loads(done.output)["review_markers"] == 1

@@ -20,6 +20,11 @@ _LABEL = re.compile(r"^\[[^\]\n]{1,80}\][ \t]*")
 _RELATIVE = re.compile(r"\b(yesterday|today|tonight|tomorrow|last|next|this|ago)\b", re.I)
 _WEEKEND = re.compile(r"\b(last|this|next) weekend\b", re.I)
 _ALREADY = re.compile(r"^ \((?:around |week of )?\d{4}(?:/|\))")
+# Every date ``resolve`` inserts: (2026/04/14 Tue), (around 2026/04/14), (week of 2026/04/13), (2026/04),
+# (2026), (2026/04/18-19) and (2026/04/30-05/01).
+_INSERTED = re.compile(
+    r" \((?:around |week of )?\d{4}(?:/\d{2}(?:/\d{2}(?: [A-Z][a-z]{2})?(?:-\d{2}(?:/\d{2})?)?)?)?\)"
+)
 
 
 def date_stamps_enabled() -> bool:
@@ -85,6 +90,14 @@ def resolve(text: str, reference: datetime) -> str:
             continue
         text = f"{text[:end]} ({shown}){text[end:]}"
     return text
+
+
+def undated(content: str) -> str:
+    """``content`` without what :func:`dated` adds: the leading time label and every inserted date.
+
+    For comparing a stored memory with the words it came from, which never held those dates.
+    """
+    return _INSERTED.sub("", _LABEL.sub("", content, count=1))
 
 
 def dated(content: str, reference: datetime) -> str:

@@ -1,12 +1,13 @@
 """Maintenance markers: records a pass wrote about itself, not memories of the user.
 
-The dreaming pass stores three kinds of memory whose content is a statement about the pass, never a
+The dreaming pass stores four kinds of memory whose content is a statement about the pass, never a
 statement about the person using the store:
 
 - ``retention_archive`` (``RetentionPolicyService.apply_archive``) — "N memories archived by policy";
 - ``curation_review`` (``CurationService.curate``) — "N memories scored, M low-value candidates";
 - ``consolidated`` (``ConsolidationService.consolidate``) — the merge summary, which names the
-  memory ids it unifies and nothing else. ``ConsolidationService`` is its only writer.
+  memory ids it unifies and nothing else. ``ConsolidationService`` is its only writer;
+- ``replay_review`` (``ReplayCheckService.check``) — "N memories checked against their source turns".
 
 They exist so the audit trail can name them (the curation report rides on its marker's row), and
 they have always been ordinary active memories: indexed, ranked and rendered like a fact, at
@@ -26,7 +27,7 @@ from collections.abc import Iterable
 from severian.domain.models import Memory
 
 #: Kinds whose content is a record of a pass, never a fact about the user.
-MARKER_KINDS = frozenset({"retention_archive", "curation_review", "consolidated"})
+MARKER_KINDS = frozenset({"retention_archive", "curation_review", "consolidated", "replay_review"})
 
 
 def is_marker_kind(kind: str) -> bool:

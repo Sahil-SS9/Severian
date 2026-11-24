@@ -45,6 +45,7 @@ from severian.application.dreamqueue import (
     dream_background_kinds,
     dreaming_enabled,
 )
+from severian.application.dreamreplay import ReplayCheckService
 from severian.application.dreamwriter import DreamWriter
 from severian.application.episodes import EpisodeService
 from severian.application.markers import MARKER_KINDS
@@ -125,6 +126,7 @@ class DerivationWorker:
         curation: CurationService | None = None,
         retention: RetentionPolicyService | None = None,
         contradictions: ContradictionScanService | None = None,
+        replay: ReplayCheckService | None = None,
     ) -> None:
         self._repository = repository
         self._derivation = derivation
@@ -134,6 +136,7 @@ class DerivationWorker:
         self._curation = curation if curation is not None else CurationService(repository)
         self._retention = retention if retention is not None else RetentionPolicyService(repository)
         self._contradictions = contradictions if contradictions is not None else ContradictionScanService(repository)
+        self._replay = replay if replay is not None else ReplayCheckService(repository)
 
     def drain(
         self,
@@ -643,4 +646,6 @@ class DerivationWorker:
         if mode == "contradictions":
             pairs = self._contradictions.scan(job.scope, exclude_kinds=exclude_kinds)
             return {"scope": job.scope.model_dump(), "contradiction_pairs": len(pairs)}
+        if mode == "replay":
+            return self._replay.check(job.scope, exclude_kinds=exclude_kinds).summary()
         raise ValueError(f"unsupported dream mode: {mode}")
