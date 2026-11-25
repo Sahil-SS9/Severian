@@ -30,13 +30,13 @@ tie or no match is review-file material, never a guess. This deliberately replac
 job's LLM-only judgement with rules, so the daily job is cheap, quiet and testable; the review file
 keeps the borderline cases for a human.
 """
+
 from __future__ import annotations
 
 import json
 import os
 import re
 import sys
-from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -60,8 +60,7 @@ FACT_KINDS = frozenset({"user_fact", "fact"})
 #: decide nothing).
 _GENERIC_TITLES = frozenset(
     "kensei hermes user memory profile mcp claude project projects working setup daily notes inbox"
-    " index timeline conventions people apps accounts infrastructure references backlog"
-    .split()
+    " index timeline conventions people apps accounts infrastructure references backlog".split()
 )
 PROMOTED_HEADING = "## Memory promotion"
 _DOW = re.compile(r"\b(mon|tues|wednes|thurs|fri|satur|sun)day\b|tomorrow|next week|this weekend", re.I)
@@ -218,43 +217,208 @@ def covered(page_text: str, fact: str) -> bool:
     return False
 
 
+#: Folders whose pages are about one named thing (a project, an account, a design concept). Facts
+#: are only ever written to these; conventions, references, audits and timelines are curated by hand.
+ENTITY_FOLDERS = frozenset({"projects", "accounts", "concepts", "apps"})
+
+#: A lasting statement about the user or a named thing: owns/uses/runs/lives/works/prefers, or
+#: "X is/uses/runs Y". Anything else (requests, questions, moods, what the user is doing right now)
+#: is session chatter and never leaves the memory store.
+_LASTING = re.compile(
+    r"\b(?:owns?|has (?:a|an|\d+|two|three)|uses|runs|lives|works (?:at|for|as)|is (?:a|an) "
+    r"|prefers|built|maintains|is built (?:on|with)|is based|is hosted|depends on|is written in"
+    r"|is licensed|was released|was published|is published|integrates with)\b",
+    re.I,
+)
+_CHATTY = re.compile(
+    r"\b(?:wants?|asks?|asking|is (?:happy|aware|tracking|working|involved|referencing|looking|trying"
+    r"|considering|planning|going|interested|curious|unsure|confused|asking)|agrees?|thinks?|feels?"
+    r"|may|might|could|should|would|will|plans?|intends?|doesn'?t|did not|didn'?t|understand"
+    r"|mentioned|said|request|approved?|today|tonight|tomorrow|yesterday|soon|currently|right now)\b",
+    re.I,
+)
+
+
+def lasting(fact: str) -> bool:
+    """A stable, reusable statement — not a request, a question, a mood or a progress note."""
+    text = _strip_label(fact).strip()
+    if text.endswith("?") or _UNSTABLE.search(text) or _CHATTY.search(text):
+        return False
+    if _FIRST_PERSON.search(text):
+        return False  # an assistant reply stored as a memory ("Done.", "I've read…", "you")
+    if _ACTION_LOG.search(text) or _PATHLIKE.search(text):
+        return False  # what the assistant did, or a file path/ID: a work log, not knowledge
+    return bool(_LASTING.search(text))
+
+
+_FIRST_PERSON = re.compile(
+    r"^(?:done|good|ok|okay|great|yes|no|sure|right)\b|\b(?:i|i'?ve|i'?ll|i'?m|we|you|your|let'?s)\b", re.I
+)
+#: Assistant/agent action logs and request notes — the bulk of old imported memories.
+_ACTION_LOG = re.compile(
+    r"^(?:the )?(?:assistant|agent|ai|kensei|bot)\b|\b(?:requests?|requested|noted|updated|created"
+    r"|listed|added|fixed|confirmed|reported|suggested|recommended|proposed|was not built|phase \d+"
+    r"|thought|does not know|has a task|already|has (?:a|an) (?:desktop|folder|file|path|device|system)"
+    r"|environment variable|low confidence)\b"
+    r"|\b(?:api key|token|password|secret)\b",
+    re.I,
+)
+_PATHLIKE = re.compile(r"(?:^|\s)(?:/[\w.-]+){2,}|[A-Z]:\\|\b[0-9a-f]{10,}\b|`|\S@\S")
+#: Names too common to be worth a wiki entry on their own.
+_COMMON_NAMES = frozenset(
+    "github discord onedrive windows linux google gmail claude chatgpt openai python hermes kensei"
+    " youtube twitter x linkedin wsl ubuntu docker telegram slack catalog seagate".split()
+)
+
+
+def _entity_names(page: Path, text: str) -> set[str]:
+    """The names a fact must spell out IN FULL to land on this page (file name and short title)."""
+    names = {page.stem.replace("-", " ").casefold()}
+    match = re.search(r"^title:\s*(.+)$", text, re.M)
+    if match:
+        title = re.sub(r"\(.*?\)|[`'\"]", "", match.group(1)).strip().casefold()
+        title = re.sub(r"\s+(?:design direction|—.*|-.*)$", "", title).strip()
+        if 0 < len(title.split()) <= 4:
+            names.add(title)
+    return {n for n in names if len(n) >= 5 and n.split()[0] not in _GENERIC_TITLES or len(n.split()) > 1}
+
+
+def entity_pages(brain: Path) -> dict[Path, tuple[set[str], str]]:
+    pages = {}
+    for page in sorted(brain.rglob("*.md"), key=lambda p: str(p)):
+        rel = page.relative_to(brain)
+        if rel.parts[0] not in ENTITY_FOLDERS or ".bak" in page.name:
+            continue
+        text = page.read_text(encoding="utf-8")
+        pages[page] = (_entity_names(page, text), text)
+    return pages
+
+
+def entity_match(fact: str, pages: dict[Path, tuple[set[str], str]]) -> list[Path]:
+    """Pages whose WHOLE name appears in the fact as a phrase (strong matches)."""
+    text = " " + re.sub(r"[^a-z0-9]+", " ", _strip_label(fact).casefold()) + " "
+    hits = []
+    for page, (names, _text) in pages.items():
+        for name in names:
+            phrase = re.sub(r"[^a-z0-9]+", " ", name).strip()
+            if phrase and f" {phrase} " in text:
+                hits.append(page)
+                break
+    return hits
+
+
+def partial_match(fact: str, pages: dict[Path, tuple[set[str], str]]) -> list[Path]:
+    """Pages sharing at least one distinctive name word with the fact (weak matches, e.g. "Nous")."""
+    # Only words the fact itself writes as a NAME (capitalised, not a common platform) count, so
+    # "content" or "pipeline" in passing never pulls a fact towards the Content Pipeline page.
+    words = {w.casefold() for w in _PROPER.findall(_strip_label(fact))} - _COMMON_NAMES - _FILLER
+    hits = []
+    for page, (names, _text) in pages.items():
+        name_words = set().union(*(_tokens(n) for n in names)) - _GENERIC_TITLES - _FILLER
+        if words & name_words:
+            hits.append(page)
+    return hits
+
+
+def conflict_pass(
+    fact: str, options: list[Path], pages: dict[Path, tuple[set[str], str]], *, weak: bool = False
+) -> tuple[Path | None, str]:
+    """Second pass for a contested or weak placement: score each option page by how much of the
+    fact's rarer vocabulary its BODY already uses (idf-weighted overlap across all entity pages).
+    A page wins only with a real score that clearly beats the runner-up; otherwise nobody wins and
+    the fact goes to the review list with the options named. Deterministic, no model."""
+    import math
+
+    bodies = {page: _tokens(text) for page, (_names, text) in pages.items()}
+    total = len(bodies)
+    words = _tokens(_strip_label(fact)) - _FILLER
+
+    def idf(word: str) -> float:
+        df = sum(1 for body in bodies.values() if word in body)
+        return math.log((total + 1) / (df + 1)) + 1.0
+
+    scored = sorted(
+        ((sum(idf(w) for w in words & bodies[page]), page) for page in options),
+        key=lambda pair: (-pair[0], str(pair[1])),
+    )
+    best_score, best = scored[0]
+    runner = scored[1][0] if len(scored) > 1 else 0.0
+    detail = ", ".join(f"{page.stem}={score:.1f}" for score, page in scored[:3])
+    floor = CONFLICT_MIN_SCORE_WEAK if weak else CONFLICT_MIN_SCORE
+    if best_score >= floor and best_score >= CONFLICT_MARGIN * max(runner, 0.01):
+        return best, detail
+    return None, detail
+
+
+#: The second pass needs this much shared rare vocabulary, and this lead over the runner-up.
+CONFLICT_MIN_SCORE = 8.0
+#: A partial-name (weak) placement must prove itself harder against the page's content.
+CONFLICT_MIN_SCORE_WEAK = 14.0
+CONFLICT_MARGIN = 1.5
+
+
+_FILLER = frozenset("user users repository repo project named called includes has have".split())
+_PROPER = re.compile(r"(?<!^)(?<![.!?]\s)\b[A-Z][a-zA-Z0-9]{2,}")
+
+
 def plan(store: Path = STORE, brain: Path = BRAIN) -> dict | None:
-    """The promotion plan: pages to patch (with exact lines) and the review-file bullets."""
+    """The promotion plan: pages to patch (with exact lines) and the review-file bullets.
+
+    Option 1 bar (Sahil, 25/11/26): only lasting statements; only onto a page whose whole name the
+    fact spells out; one page or none (a tie is never guessed); the review list carries only lasting
+    statements that name something (a proper noun) but have no page yet.
+    """
     memories = _read_scope_memories(store)
     turns = _observations(store)
-    pages = sorted((p for p in brain.rglob("*.md") if p.name != "RESOLVER.md"), key=lambda p: p.name)
-    texts: dict[Path, str] = {}
+    pages = entity_pages(brain)
     promote: list[dict] = []
     borderline: list[dict] = []
-    covered_count = 0
-    unstable = 0
+    counts = {"covered": 0, "not_lasting": 0, "no_named_thing": 0, "tie": 0, "conflict_resolved": 0}
+    seen: list[set[str]] = []
     for candidate in candidates(memories, turns):
-        if _UNSTABLE.search(candidate["fact"]):
-            unstable += 1
-            continue  # a wish, plan or maybe: not a stable fact (the original's rule, kept)
-        matches = page_matches(candidate["fact"], pages)
-        if not matches:
-            borderline.append({**candidate, "why": "no brain page title matches the fact"})
+        fact = candidate["fact"]
+        if not lasting(fact):
+            counts["not_lasting"] += 1
             continue
-        best_rank = matches[0][0]
-        if len(matches) > 1 and matches[1][0] == best_rank:
-            names = ", ".join(page.name for _rank, page in matches[:2])
-            borderline.append({**candidate, "why": f"page titles tie ({names})"})
-            continue  # no clear single winner: never guess
-        page = matches[0][1]
-        text = texts.get(page)
-        if text is None:
-            texts[page] = page.read_text(encoding="utf-8") if page.exists() else ""
-        text = text if isinstance(text, str) else ""
-        if covered(text, candidate["fact"]):
-            covered_count += 1
+        tokens = _tokens(fact)
+        if any(len(tokens & other) / max(len(tokens | other), 1) >= 0.6 for other in seen):
+            counts["covered"] += 1
+            continue  # the same statement twice in one run
+        seen.append(tokens)
+        strong = entity_match(fact, pages)
+        if len(strong) == 1:
+            matches = strong
+        else:
+            # Conflict step: several pages claim the fact, or only a partial name matched (the
+            # "Nous" case). Re-score the options against each page's content before placing.
+            options = strong or partial_match(fact, pages)
+            if not options:
+                names = {m.casefold() for m in _PROPER.findall(_strip_label(fact))}
+                if names - _COMMON_NAMES:
+                    borderline.append({**candidate, "why": "names something with no wiki page yet"})
+                else:
+                    counts["no_named_thing"] += 1
+                continue
+            winner, detail = conflict_pass(fact, options, pages, weak=not strong)
+            if winner is None:
+                counts["tie"] += 1
+                borderline.append({**candidate, "why": f"second pass found no clear page ({detail})"})
+                continue
+            counts["conflict_resolved"] += 1
+            matches = [winner]
+        page = matches[0]
+        names_of_page = set().union(*(_tokens(n) for n in pages[page][0]))
+        extra = _tokens(_strip_label(fact)) - names_of_page - _FILLER
+        if len(extra) < 3:
+            counts["no_named_thing"] += 1
+            continue  # says nothing beyond the page's own name ("has a project named X")
+        if covered(pages[page][1], fact):
+            counts["covered"] += 1
             continue
-        promote.append(
-            {**candidate, "page": str(page.relative_to(brain)), "page_path": str(page)}
-        )
+        promote.append({**candidate, "page": str(page.relative_to(brain)), "page_path": str(page)})
     if not promote and not borderline:
         return None
-    result = {
+    return {
         "promote": [
             {
                 "memory_id": item["memory_id"],
@@ -270,10 +434,9 @@ def plan(store: Path = STORE, brain: Path = BRAIN) -> dict | None:
         "borderline": [
             {"memory_id": item["memory_id"], "fact": item["fact"], "why": item["why"]} for item in borderline
         ],
-        "covered": covered_count,
-        "skipped_unstable": unstable,
+        "covered": counts["covered"],
+        "skipped": counts,
     }
-    return result
 
 
 def apply(plan: dict, brain: Path = BRAIN, review: Path = REVIEW_FILE) -> dict:
@@ -298,7 +461,7 @@ def apply(plan: dict, brain: Path = BRAIN, review: Path = REVIEW_FILE) -> dict:
         text = text.rstrip("\n") + "\n" + item["line"] + "\n"
         page.write_text(text, encoding="utf-8")
         written[item["page"]] = written.get(item["page"], 0) + 1
-    cap = int(os.environ.get("W13_REVIEW_CAP", "50"))
+    cap = int(os.environ.get("W13_REVIEW_CAP", "20"))
     listed = 0
     for item in plan["borderline"]:
         if listed >= cap:
@@ -345,7 +508,10 @@ def main() -> int:
         print(json.dumps(result, indent=1))
         return 0
     digest = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()[:12]
-    print(f"applying plan {digest}: {len(result['promote'])} promote, {len(result['borderline'])} borderline, {result['covered']} covered")
+    print(
+        f"applying plan {digest}: {len(result['promote'])} promote, "
+        f"{len(result['borderline'])} borderline, {result['covered']} covered"
+    )
     outcome = apply(result, args.brain, args.review)
     print(json.dumps(outcome))
     return 0

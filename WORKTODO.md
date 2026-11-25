@@ -351,24 +351,20 @@ Whoever takes it should:
    reviewed by hand.
 4. Update this item with the commit, the dry-run output and the enabling decision.
 
-**Status (25/11/26): BUILT, LOCAL, NOT ENABLED.** Deterministic rebuild (rules, no model): script
-`scripts/severian-wiki-promote.py` (repo) == the live copy at `~/.hermes/scripts/severian-wiki-promote.py`,
-which must run under the pinned worker python. Reads the default scope read-only (`records` tables on a
-`mode=ro` sqlite URI); D1 signal = active `user_fact`/`fact` memories from turns that hold something the
-user said + memories carrying a correction; atomic-fact filter (≤300 chars, no role markers, no imported
-blobs, no task/dispatch lines); newest-first, 300 candidates per run (W13_RUN_LIMIT); wish/plan-shaped
-facts excluded (counted, never written); page match = fact anchors vs page-title word-boundary, promote
-only on a single clear winner, ties and no-match go to the review file; covered check = token Jaccard
->= 0.8 per line; patches pages as dated bullets under `## Memory promotion` (append-only, never
-overwrites, never the Obsidian vault — brain only); review file = the same path the retired job used,
-one bullet per fact, 30-day meaning dedupe, newest-50 cap per run (W13_REVIEW_CAP). Dry run by default;
-`--confirm` applies; `--cron` prints `[SILENT]` on an empty plan. Rehearsed `--confirm` on a THROWAWAY
-brain copy (page append verified by diff; review file written to a `.rehearsal` side file), and dry-run
-against the live store read-only: newest 300 candidates -> 2 promote, 240 borderline, 0 covered, 14
-wishes excluded. The cron job is created PAUSED; first real run is reviewed by hand before enabling.
-Known follow-ups: the review file holds the 14/11 Mnemosyne-era guard note (six facts, two open owner
-decisions); its 30-day expiry does not bind Severian runs, but the first human review should confirm
-none of those six resurfaced from the Severian store before any enabling go.
+**Status (25/11/26): BUILT, LOCAL, NOT ENABLED — quality bar = option 1 (Sahil, 25/11).** The first
+cut placed facts by one shared title word (a fact about Nous PRs landed on the Nous CLI Pet page) and
+listed session chatter for review, so it was not run live. Now: (1) only lasting statements pass
+(requests, questions, moods, progress notes, assistant replies/action logs, paths, IDs, emails are
+dropped); (2) only entity pages (projects/accounts/concepts/apps) are targets, never curated folders;
+(3) a page is a direct target only when the fact spells out its WHOLE name; (4) CONFLICT STEP (Sahil's
+suggestion): several pages claiming a fact, or only a partial name match, trigger a second pass that
+scores each option by idf-weighted overlap with the page's own content — a page wins only above a floor
+(8, or 14 for partial matches) and 1.5x the runner-up, otherwise the fact goes to the review list with
+the scores; (5) the review list keeps only lasting facts that name something with no page yet, 20 per
+run. Deterministic, no model. Measured on the live store (read-only): daily window (newest 300) = 0
+writes, [SILENT]; whole history (~11,000 facts) = 2 placements, both right (Toolaria, app portfolio), 76
+review items, the Nous fact refused. Rehearsed --confirm on a throwaway wiki copy. Tests:
+tests/scripts/test_wiki_promote.py (17, mutation-checked). Cron 39acb856513d stays PAUSED.
 
 ---
 
