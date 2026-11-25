@@ -35,9 +35,9 @@ from severian.domain.models import Job, Scope
 DREAM_JOB = "dream"
 #: Every mode ``_derive`` understands.
 DREAM_MODES = ("consolidate", "curate", "retention", "retention-archive", "contradictions", "replay")
-#: What the tick queues by default: the non-destructive, model-free passes. ``replay`` is opt-in until it has
-#: been measured on a real store (it reads every saved turn of the scope).
-DEFAULT_TICK_MODES = ("consolidate", "curate", "contradictions")
+#: What the tick queues by default: the non-destructive, model-free passes. ``replay`` joined once measured on a
+#: real store (29,924 memories in ~10 s, under 0.5 GB, report-only).
+DEFAULT_TICK_MODES = ("consolidate", "curate", "contradictions", "replay")
 _TRUE = {"1", "true", "yes", "on"}
 
 

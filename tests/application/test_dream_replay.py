@@ -198,8 +198,8 @@ def test_the_marker_is_a_maintenance_record_and_the_pass_converges(bundle: Servi
 # -- reachable ------------------------------------------------------------------------------------
 
 
-def test_replay_is_a_dream_mode_but_not_queued_by_default(bundle: ServiceBundle) -> None:
-    assert "replay" in DREAM_MODES and "replay" not in DEFAULT_TICK_MODES
+def test_replay_is_a_dream_mode_the_tick_queues_by_default(bundle: ServiceBundle) -> None:
+    assert "replay" in DREAM_MODES and "replay" in DEFAULT_TICK_MODES
     misfiled = remember(bundle, "The user owns a Tesla.", turn(bundle, "I drink a lot of tea"))
     worker = DerivationWorker(bundle.repository, bundle.derivation, bundle.projection)
     summary = worker.dream(Job(scope=SCOPE, kind="dream", payload={"mode": "replay"}), markers_out=True)

@@ -173,7 +173,7 @@ def test_the_work_tick_queues_and_runs(store, monkeypatch: pytest.MonkeyPatch) -
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
     assert payload["dream_scopes"] == 1
-    assert payload["dream_processed"] == len(payload["dream_jobs"]) == 3
+    assert payload["dream_processed"] == len(payload["dream_jobs"]) == 4  # consolidate, curate, contradictions, replay
     assert payload["dream_failed"] == 0
 
 
