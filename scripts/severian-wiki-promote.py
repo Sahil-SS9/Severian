@@ -291,7 +291,7 @@ def apply(plan: dict, brain: Path = BRAIN, review: Path = REVIEW_FILE) -> dict:
             recent_tokens.append(_tokens(line))
     new_bullets: list[str] = []
     for item in plan["promote"]:
-        page = Path(item["page_path"])
+        page = brain / item["page"]
         text = page.read_text(encoding="utf-8") if page.exists() else ""
         if PROMOTED_HEADING not in text:
             text = text.rstrip("\n") + f"\n\n{PROMOTED_HEADING}\n"
@@ -328,6 +328,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--store", type=Path, default=STORE)
     parser.add_argument("--brain", type=Path, default=BRAIN)
+    parser.add_argument("--review", type=Path, default=REVIEW_FILE)
     parser.add_argument("--confirm", action="store_true", help="patch the pages and the review file")
     parser.add_argument("--cron", action="store_true", help="print [SILENT] instead of a plan when it is empty")
     args = parser.parse_args()
@@ -345,7 +346,7 @@ def main() -> int:
         return 0
     digest = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()[:12]
     print(f"applying plan {digest}: {len(result['promote'])} promote, {len(result['borderline'])} borderline, {result['covered']} covered")
-    outcome = apply(result, args.brain)
+    outcome = apply(result, args.brain, args.review)
     print(json.dumps(outcome))
     return 0
 
