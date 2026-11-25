@@ -336,6 +336,7 @@ written after plan approval.
 
 **Handoff note (Sahil, 14/11/26):** do **not** build this as part of the current
 tidy-up. It is left here deliberately for another agent to pick up from this file.
+(SUPERSEDED 25/11/26: the owner directed an in-session build of W-13 alongside W-20.)
 Whoever takes it should:
 
 1. Read the archived original at the path above before writing anything — it is the
@@ -349,6 +350,25 @@ Whoever takes it should:
    the job is enabled. Leave the cron paused until the first real run has been
    reviewed by hand.
 4. Update this item with the commit, the dry-run output and the enabling decision.
+
+**Status (25/11/26): BUILT, LOCAL, NOT ENABLED.** Deterministic rebuild (rules, no model): script
+`scripts/severian-wiki-promote.py` (repo) == the live copy at `~/.hermes/scripts/severian-wiki-promote.py`,
+which must run under the pinned worker python. Reads the default scope read-only (`records` tables on a
+`mode=ro` sqlite URI); D1 signal = active `user_fact`/`fact` memories from turns that hold something the
+user said + memories carrying a correction; atomic-fact filter (≤300 chars, no role markers, no imported
+blobs, no task/dispatch lines); newest-first, 300 candidates per run (W13_RUN_LIMIT); wish/plan-shaped
+facts excluded (counted, never written); page match = fact anchors vs page-title word-boundary, promote
+only on a single clear winner, ties and no-match go to the review file; covered check = token Jaccard
+>= 0.8 per line; patches pages as dated bullets under `## Memory promotion` (append-only, never
+overwrites, never the Obsidian vault — brain only); review file = the same path the retired job used,
+one bullet per fact, 30-day meaning dedupe, newest-50 cap per run (W13_REVIEW_CAP). Dry run by default;
+`--confirm` applies; `--cron` prints `[SILENT]` on an empty plan. Rehearsed `--confirm` on a THROWAWAY
+brain copy (page append verified by diff; review file written to a `.rehearsal` side file), and dry-run
+against the live store read-only: newest 300 candidates -> 2 promote, 240 borderline, 0 covered, 14
+wishes excluded. The cron job is created PAUSED; first real run is reviewed by hand before enabling.
+Known follow-ups: the review file holds the 14/11 Mnemosyne-era guard note (six facts, two open owner
+decisions); its 30-day expiry does not bind Severian runs, but the first human review should confirm
+none of those six resurfaced from the Severian store before any enabling go.
 
 ---
 
