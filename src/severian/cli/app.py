@@ -10,6 +10,7 @@ implicit environment scope. The CLI never touches the repository
 or index directly: every command funnels through
 :class:`severian.application.service.MemoryService`.
 """
+
 from __future__ import annotations
 
 import json
@@ -473,6 +474,13 @@ def dream(
         ..., "--mode", help="consolidate | curate | retention | retention-archive | contradictions | replay"
     ),
     policy: str = typer.Option("", "--policy", help="JSON retention policy (retention modes only)."),
+    no_marker: bool = typer.Option(
+        False,
+        "--no-marker",
+        help="Replay: write nothing (the command's report is the record). Use while searching "
+        "installations predate the replay_review marker kind; the marker would be a searchable "
+        "memory for them.",
+    ),
     confirm: bool = typer.Option(
         False,
         "--confirm",
@@ -511,9 +519,7 @@ def dream(
             payload.update(report.summary())
             payload["planned"] = report.planned
         elif mode == "curate":
-            curation = CurationService(bundle.repository).curate(
-                scope, exclude_kinds=MARKER_KINDS, dry_run=not confirm
-            )
+            curation = CurationService(bundle.repository).curate(scope, exclude_kinds=MARKER_KINDS, dry_run=not confirm)
             payload.update(curation.summary())
             payload["low_value_ids"] = list(curation.low_value_ids)
         elif mode == "retention":
@@ -530,10 +536,12 @@ def dream(
             payload["archived_candidates"] = list(archived.archived_ids)
         elif mode == "replay":
             replay = ReplayCheckService(bundle.repository).check(
-                scope, exclude_kinds=MARKER_KINDS, dry_run=not confirm
+                scope, exclude_kinds=MARKER_KINDS, dry_run=not confirm, write_marker=not no_marker
             )
             payload.update(replay.summary())
             payload["findings_detail"] = [finding.as_dict() for finding in replay.findings]
+            if no_marker:
+                payload["marker_skipped"] = True
         else:  # contradictions
             pairs = ContradictionScanService(bundle.repository).scan(scope, exclude_kinds=MARKER_KINDS)
             payload.update(
@@ -573,8 +581,12 @@ def outbox(
         payload: dict[str, Any] = {
             "failed_count": len(failed),
             "failed": [
-                {"id": event.id, "kind": event.kind, "memory_id": str(event.payload.get("id", "")),
-                 "scope": event.scope.model_dump()}
+                {
+                    "id": event.id,
+                    "kind": event.kind,
+                    "memory_id": str(event.payload.get("id", "")),
+                    "scope": event.scope.model_dump(),
+                }
                 for event in failed
             ],
         }
@@ -909,8 +921,15 @@ def rebuild_vectors(
         mode, reason = ("swap", "--swap given") if swap else _in_place_mode(vectors, dsn, embedding)
         if dry_run or mode == "in-place":
             _repair_in_place(
-                vectors=vectors, dsn=dsn, repository=repository, scope=scope, embedding=embedding,
-                mode=mode, reason=reason, dry_run=dry_run, chunk=chunk,
+                vectors=vectors,
+                dsn=dsn,
+                repository=repository,
+                scope=scope,
+                embedding=embedding,
+                mode=mode,
+                reason=reason,
+                dry_run=dry_run,
+                chunk=chunk,
             )
             return
         if dsn:
@@ -1011,9 +1030,12 @@ def _repair_in_place(
                 from severian.infrastructure.rebuild import _canonical_rows, _rebuild_scopes
 
                 rows = _canonical_rows(repository, _rebuild_scopes(repository, scope))
-                plan = {"active": len(rows), "to_encode": len(rows),
-                        "to_encode_chars": sum(min(len(m.content), 8000) for m in rows),
-                        "long_texts": sum(1 for m in rows if len(m.content) > 8000)}
+                plan = {
+                    "active": len(rows),
+                    "to_encode": len(rows),
+                    "to_encode_chars": sum(min(len(m.content), 8000) for m in rows),
+                    "long_texts": sum(1 for m in rows if len(m.content) > 8000),
+                }
                 _emit({**base, "status": "planned", "plan": plan})
             else:
                 _emit({**base, "status": "planned", "plan": plan_vector_repair(index, repository, scope).as_dict()})
@@ -1126,9 +1148,14 @@ def purge(
         except Exception as exc:  # noqa: BLE001 - reported below, never swallowed
             compacted = []
             compaction_error = f"{type(exc).__name__}: {exc}"
-        complete = compaction_error is None and all(entry.get("checkpointed") and entry.get("vacuumed")
-                                                     and entry.get("final_checkpointed")
-                                                     for entry in compacted) and bool(compacted)
+        complete = (
+            compaction_error is None
+            and all(
+                entry.get("checkpointed") and entry.get("vacuumed") and entry.get("final_checkpointed")
+                for entry in compacted
+            )
+            and bool(compacted)
+        )
         payload.update(
             {
                 "confirmed": True,
@@ -1167,8 +1194,7 @@ def _purge_warnings(backend: str) -> list[str]:
         "Purge removes the text from this store only. Copies kept outside it cannot be "
         "reached: backups (for example ~/.hermes/backups/severian-*, ~/backups/severian-*) "
         "and snapshot files stay as they are.",
-        "Deleting or rewriting those copies is an operator decision; this command never "
-        "touches them.",
+        "Deleting or rewriting those copies is an operator decision; this command never touches them.",
     ]
     if backend != "sqlite":
         return [
@@ -1180,9 +1206,7 @@ def _purge_warnings(backend: str) -> list[str]:
     return common
 
 
-def _compaction_warnings(
-    compacted: list[dict[str, Any]], *, error: str | None, backend: str
-) -> list[str]:
+def _compaction_warnings(compacted: list[dict[str, Any]], *, error: str | None, backend: str) -> list[str]:
     """One truthful line per store whose physical cleanup did not finish, with the retry.
 
     Built from the ``CompactionResult`` fields, never from hope: a busy checkpoint, a
@@ -1199,9 +1223,11 @@ def _compaction_warnings(
             "Re-run the compaction when the stores are idle (or delete and re-copy the store "
             "files from a compacted backup) before claiming the freed pages are gone.",
         ]
-    incomplete = [entry for entry in compacted if not (
-        entry.get("checkpointed") and entry.get("vacuumed") and entry.get("final_checkpointed")
-    )]
+    incomplete = [
+        entry
+        for entry in compacted
+        if not (entry.get("checkpointed") and entry.get("vacuumed") and entry.get("final_checkpointed"))
+    ]
     if not incomplete:
         if compacted:
             return [

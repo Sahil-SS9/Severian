@@ -139,7 +139,9 @@ only in the assistant's reply, never in what the user said) and `outdated` (a la
 replaces it under the truth-resolution rules, and nothing closed it). It is deterministic, calls no
 model and changes no memory: with `--confirm` it writes one `replay_review` marker and an audit row
 of ids and verdicts. Correction stays with `correct` / `forget`. The tick queues it with the other
-default modes.
+default modes. `--no-marker` writes nothing (the report itself is the record): use it while
+installations serving searches still run a build whose marker kinds predate `replay_review`,
+because their search would otherwise surface the marker as a memory.
 
 **Code decides, a model may only write.** Every candidate pair is classified deterministically as a
 *duplicate* (supersede the older head), a *contradiction* (reported, never resolved), a

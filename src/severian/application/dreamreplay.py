@@ -140,11 +140,22 @@ class ReplayCheckService:
         self._model_id = model_id
         self._prompt_version = prompt_version
 
-    def check(self, scope: Scope, *, exclude_kinds: Collection[str] = (), dry_run: bool = False) -> ReplayReport:
+    def check(
+        self,
+        scope: Scope,
+        *,
+        exclude_kinds: Collection[str] = (),
+        dry_run: bool = False,
+        write_marker: bool = True,
+    ) -> ReplayReport:
         """Check every active memory in ``scope`` and report the ones the evidence does not back.
 
         ``exclude_kinds`` keeps kinds out of the input; the dream pass passes the marker kinds so the
         pass never checks its own ``replay_review`` marker. ``dry_run`` reports without writing.
+        ``write_marker=False`` writes NOTHING (the report is the caller's, e.g. the nightly's
+        ``last-replay.json``): use it while installations still serve searches with a build whose
+        ``MARKER_KINDS`` predates ``replay_review``, because their search would otherwise surface
+        the marker as a memory.
         """
         memories = _dream_input(self._repository, scope, exclude_kinds)
         report = ReplayReport(scope=scope, dry_run=dry_run, checked=len(memories))
@@ -156,7 +167,7 @@ class ReplayCheckService:
             finding = self._judge(memory, turns, statements)
             if finding is not None:
                 report.findings.append(finding)
-        if not dry_run:
+        if not dry_run and write_marker:
             self._write_marker(scope, memories, report)
         return report
 
@@ -216,6 +227,7 @@ class ReplayCheckService:
     # -- the record of the pass -------------------------------------------------------------
 
     def _write_marker(self, scope: Scope, memories: Sequence[Memory], report: ReplayReport) -> None:
+        """One review marker plus its audit row, in one transaction (report ids only)."""
         counts = report.counts()
         marker, _row = self._repository.add_memory_with_audit(
             Memory(

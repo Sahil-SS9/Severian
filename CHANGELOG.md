@@ -11,8 +11,9 @@ variables; see the Configuration table in the [README](README.md).
   the other dream passes only compare memories with each other. The new `replay` dream mode reads each active
   memory's source turns and the user's later turns, and reports `orphaned`, `unsupported`, `assistant_said` and
   `outdated` memories. It calls no model and changes no memory; with `--confirm` it writes one `replay_review`
-  marker (kept out of search like the other markers) and an audit row of ids and verdicts. The worker tick
-  queues it by default. On a copy of the live main scope it checked 29,924 memories in about 10 seconds
+  marker (kept out of search like the other markers) and an audit row of ids and verdicts.
+  `--no-marker` writes nothing (the report is the record), for installations whose searching
+  builds predate the marker kind. The worker tick queues it by default. On a copy of the live main scope it checked 29,924 memories in about 10 seconds
   (under 0.5 GB) and found nothing to report. Dates the store adds when saving are ignored in the comparison
   (`datestamps.undated`); without that, 12 correctly dated facts were reported as unsupported.
 
