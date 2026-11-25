@@ -10,10 +10,15 @@ from severian.application.compactcites import frame
 from severian.application.eventtime import TimeWindow, as_utc, message_time
 from severian.application.extraction import extract_entities
 from severian.application.markers import is_marker
-from severian.application.message_units import MESSAGE_UNIT_KIND, message_units_enabled
+from severian.application.message_units import (
+    MESSAGE_UNIT_KIND,
+    assistant_weight,
+    assistant_weights_enabled,
+    message_units_enabled,
+)
 from severian.application.ports import CanonicalRepository, LexicalIndex
 from severian.application.projections import VectorProjection
-from severian.application.replytrim import fit_contents
+from severian.application.replytrim import asks_what_was_said, fit_contents
 from severian.application.sufficiency import sufficiency_enabled, sufficiency_note
 from severian.domain.errors import NotFoundError
 from severian.domain.models import Memory, Scope
@@ -220,6 +225,8 @@ class RetrievalService:
         # lowest memory_id — content-identical, so any pick is
         # semantically equal and the choice does not affect scores).
         tuning = self.tuning
+        # W-20: the one decision for the whole pass. Off, or the question asks what was said: no change.
+        demote_assistant = assistant_weights_enabled() and not asks_what_was_said(stripped)
         ids = set(lexical_by_id) | set(vector_by_id) | set(cue_rank_by_id)
         ranked: list[RetrievalResult] = []
         for memory_id in ids:
@@ -242,6 +249,12 @@ class RetrievalService:
                 + (tuning.lexical_weight / (tuning.fusion_k + lexical_rank) if lexical_rank else 0.0)
                 + (tuning.vector_weight / (tuning.fusion_k + vector_rank) if vector_rank else 0.0)
             )
+            # W-20 (SEVERIAN_ASSISTANT_WEIGHTS): the assistant's own lines rank below the user's, so an
+            # earlier reply stops being recalled as if it were a fact about the user. Off: byte-identical
+            # ranking; and never when the question asks what the ASSISTANT said (its replies are the
+            # evidence then).
+            if demote_assistant:
+                fused *= assistant_weight(memory)
             # Relevance floor: a vector-only hit below the floor is noise
             # (hash embeddings always produce SOME positive dot product).
             # Lexical hits (token matches) always pass — BM25 does not
@@ -572,9 +585,7 @@ class ContextAssembler:
             note = None
         if note:
             limit -= len(note) + 2
-        frames = [
-            frame(result.memory.id, result.source_observation_ids, compact=compact_cites) for result in results
-        ]
+        frames = [frame(result.memory.id, result.source_observation_ids, compact=compact_cites) for result in results]
         if trim_replies:
 
             def cost(items: Sequence[str]) -> int:
@@ -607,9 +618,7 @@ class ContextAssembler:
         return [block for block, _ in cls._layout_parts(frames, texts, limit)]
 
     @staticmethod
-    def _layout_parts(
-        frames: Sequence[tuple[str, str]], texts: Sequence[str], limit: int
-    ) -> list[tuple[str, str]]:
+    def _layout_parts(frames: Sequence[tuple[str, str]], texts: Sequence[str], limit: int) -> list[tuple[str, str]]:
         """(block, the part of the text it shows) in order within ``limit``, the first that does not fit cut short."""
         parts: list[tuple[str, str]] = []
         used = 0

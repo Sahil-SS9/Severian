@@ -29,6 +29,15 @@ _DATE = re.compile(r"^(\[[^\]\n]{1,80}\]\s*)")
 _ROLE = re.compile(r"(?m)^(user|assistant):\s*")
 _ORDER = re.compile(r"\bmessage (\d+):")
 _UNIT_DATE = re.compile(r"^\[(\d{4}/\d{2}/\d{2})")
+_UNIT_SPEAKER = re.compile(r"^(?:\[[^\]\n]{1,80}\]\s*)?(user|assistant) message \d+")
+_UNITS_SWITCH = "SEVERIAN_MESSAGE_UNITS"
+_WEIGHTS_SWITCH = "SEVERIAN_ASSISTANT_WEIGHTS"
+#: W-20: with the switch on, an assistant unit's relevance score is scaled down so the user's own
+#: lines rank above it. Off: ranking is exactly as before (byte-identical output).
+ASSISTANT_DEMOTION = 0.5
+_LATER = re.compile(r"\s*\[later message\]\s*$")
+#: W-20: the prefix an assistant unit carries in returned context when the switch is on.
+ASSISTANT_LABEL = "[the assistant's own words, not confirmed by the user] "
 
 
 def message_units_enabled(env: Mapping[str, str] | None = None) -> bool:
@@ -37,9 +46,41 @@ def message_units_enabled(env: Mapping[str, str] | None = None) -> bool:
     return values.get(_SWITCH, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def assistant_weights_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """``SEVERIAN_ASSISTANT_WEIGHTS=1`` (W-20): rank the assistant's lines below the user's, and label
+    them as the assistant's unconfirmed words. Off: search and context are exactly as before."""
+    values = os.environ if env is None else env
+    return values.get(_WEIGHTS_SWITCH, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def assistant_weight(memory: Memory, *, env: Mapping[str, str] | None = None) -> float:
+    """The score multiplier for ``memory`` in a ranked search: ASSISTANT_DEMOTION for an assistant
+    unit when the switch is on, 1.0 otherwise."""
+    if not assistant_weights_enabled(env) or memory.kind != MESSAGE_UNIT_KIND:
+        return 1.0
+    return ASSISTANT_DEMOTION if unit_speaker(memory.content) == "assistant" else 1.0
+
+
 def unit_order(content: str) -> int | None:
     match = _ORDER.search(content)
     return int(match.group(1)) if match else None
+
+
+_UNIT_HEAD = re.compile(
+    r"^(?:\[[^\]\n]{1,80}\]\s*)?(?:user|assistant) message \d+(?: part \d+)?:\s*"
+)
+
+
+def query_free_text(unit_content: str, *, words: int = 6) -> str:
+    """The line's own words without the store's wrappers (label, role marker, "[later message]")."""
+    text = _LATER.sub("", _UNIT_HEAD.sub("", unit_content)).strip()
+    return " ".join(text.split()[:words])
+
+
+def unit_speaker(content: str) -> str | None:
+    """``assistant`` or ``user`` for a unit whose text starts ``... assistant message N:``, else None."""
+    match = _UNIT_SPEAKER.match(content)
+    return match.group(1) if match else None
 
 
 def unit_date(content: str) -> str | None:
@@ -207,6 +248,21 @@ def order_unit_hits(hits: Sequence[Any]) -> list[Any]:
     return ordered
 
 
+def label_assistant_units(
+    hits: Sequence[Any], texts: dict[str, str], *, env: Mapping[str, str] | None = None
+) -> dict[str, str]:
+    """W-20: prefix an assistant unit's displayed text with the unconfirmed-words label, when on."""
+    if not assistant_weights_enabled(env):
+        return texts
+    labelled = dict(texts)
+    for hit in hits:
+        if unit_speaker(str(getattr(hit, "content", ""))) == "assistant":
+            key = str(getattr(hit, "memory_id", id(hit)))
+            body = labelled.get(key) or str(getattr(hit, "content", ""))
+            labelled[key] = ASSISTANT_LABEL + body
+    return labelled
+
+
 def mark_later_units(hits: Sequence[Any]) -> dict[str, str]:
     """Content for rendering: every unit after the first on its date says ``[later message]``."""
     texts: dict[str, str] = {}
@@ -284,9 +340,7 @@ def migrate_message_units(
                 # freshly built candidates instead (0.6.3) put every unit in the indexes again
                 # under new random ids on a re-run (orphan FTS and vector rows).
                 built = {unit.id for unit in units}
-                all_units.extend(
-                    memory for memory in stored if memory.id in built and memory.superseded_by_id is None
-                )
+                all_units.extend(memory for memory in stored if memory.id in built and memory.superseded_by_id is None)
         if rebuild is not None and all_units:
             # Index only the units; a full scope rebuild would re-encode every
             # existing memory and turn a backfill into an hours-long model job.
@@ -303,4 +357,3 @@ def migrate_message_units(
         drift=max(0, planned - after),
         dry_run=not confirm,
     )
-

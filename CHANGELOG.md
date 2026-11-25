@@ -6,6 +6,12 @@ variables; see the Configuration table in the [README](README.md).
 ## [Unreleased]
 
 ### Added
+- **The assistant's lines rank below the user's (`SEVERIAN_ASSISTANT_WEIGHTS`, W-20).** With S1 message units on, an
+  earlier assistant reply could be recalled as if it were a fact about the user. With the switch on, assistant units
+  rank below user units (score scaled by 0.5) — except when the question asks what the assistant said — and returned
+  assistant lines carry an "own words, not confirmed" label. Off, search and context output are byte-identical.  Measured on a copy of the live main scope (300 frozen queries from user units): assistant units in the top 5
+  45 -> 12, user units 859 -> 869, the user mean rank 2.32 -> 2.33.  Measured on a copy of the live main scope (300 frozen queries from user units): assistant units in the top 5
+  45 -> 12, user units 859 -> 869, the user's mean rank 2.32 -> 2.33.
 - **Replay check: memories are checked against the turns they came from.** A memory written in the moment can
   be wrong (filed under the wrong message, or taken from the assistant's words) and then stay trusted, because
   the other dream passes only compare memories with each other. The new `replay` dream mode reads each active

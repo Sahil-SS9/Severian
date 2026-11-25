@@ -502,8 +502,9 @@ assistant lines.
 4. separately (Hermes side, not Severian): soften the "authoritative" wording
    on recalled assistant lines.
 
-**Status:** should — captured 23/11, owner wants it in an upcoming release. Not
-started.
+**Status:** should — BUILT 25/11 (local, unmerged): switch `SEVERIAN_ASSISTANT_WEIGHTS` + tests + an on/off check
+on a store copy. Part 4 (Hermes-side "authoritative" wording on recalled assistant lines) is a separate Hermes
+change, not done here. The release-gate on/off benchmark runs with the version-bump release.
 
 ---
 

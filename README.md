@@ -97,6 +97,10 @@ Mem0, Mnemosyne, Hindsight and Honcho (different harness and marker) is in
 - **Message-level units, opt-in.** `SEVERIAN_MESSAGE_UNITS=1` indexes the user and assistant lines separately, keeps
   their conversation order for same-date updates, and backfills existing stores with a dry-run-first migration. It is
   off by default; with it off search and context are byte-identical.
+- **The assistant's lines rank below yours, opt-in.** `SEVERIAN_ASSISTANT_WEIGHTS=1` (W-20): with S1 units on, the
+  assistant's own recalled lines rank below the user's, and a question about what the assistant SAID stays untouched.
+  Returned assistant lines carry an "the assistant's own words, not confirmed by the user" label, and the switch off
+  is byte-identical to the plain behaviour.
 - **Local-first.** No network call from the engine; cloud derivation needs an explicit per-collection opt-in. Qwen3
   0.6B embeddings run locally or in a shared sidecar; a deterministic hash embedding needs nothing at all.
 - **Offline maintenance ("dreaming"), opt-in.** With `SEVERIAN_DREAMING=1`, `severian dream --mode <m>` merges

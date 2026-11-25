@@ -37,6 +37,7 @@ from severian.application.fillbudget import MIN_FILL_ROOM, fill_budget_enabled, 
 from severian.application.ingestion import IngestionResult, IngestionService
 from severian.application.markers import is_marker, without_markers
 from severian.application.message_units import (
+    label_assistant_units,
     mark_later_units,
     message_units_enabled,
     order_unit_hits,
@@ -849,6 +850,8 @@ class MemoryService:
             texts = mark_later_units(hits)
         else:
             texts = {}
+        # W-20 (SEVERIAN_ASSISTANT_WEIGHTS): returned assistant lines carry the unconfirmed-words label.
+        texts = label_assistant_units(hits, texts)
         if context_v2_enabled():
             # Handoff 2: the answerer-facing block (the same renderer the benchmark adapter uses). It carries
             # each note's current/replaced state, so the trailing conflict note is not added as well.
