@@ -342,11 +342,13 @@ def test_a_batch_that_fails_twice_is_split_until_the_unreadable_message_is_alone
     assert got.facts == {1: ["The user said one."], 2: ["The user said two."], 4: ["The user said four."]}
     assert list(got.failed) == [3]
     assert got.failed[3].startswith("no JSON object or list in the reply") and "Sorry, I can't" in got.failed[3]
-    # all four: first try + one retry; then halves, and a half that fails is split again (no more retries)
-    assert batch_sizes(seen) == [4, 4, 2, 2, 1, 1]
+    # all four: first try + one retry; then halves, and a half that fails is split again (no more retries); the
+    # message left alone gets one last call, with the model's thinking off, before it is given up
+    assert batch_sizes(seen) == [4, 4, 2, 2, 1, 1, 1]
+    assert thinking_sent(seen) == [False] * 5 + [True, False]  # ... and only that call, before 'four' is asked
     assert (extractor.batches, extractor.first_failures, extractor.retries, extractor.splits) == (1, 1, 1, 2)
-    assert (extractor.calls, extractor.failures, extractor.failed_batches, extractor.given_up) == (6, 4, 1, 1)
-    assert len(extractor.bad_replies) == 4
+    assert (extractor.calls, extractor.failures, extractor.failed_batches, extractor.given_up) == (7, 5, 1, 1)
+    assert len(extractor.bad_replies) == 5
 
 
 def unavailable(calls: list, body: bytes = b"loading model"):
@@ -443,14 +445,15 @@ def test_a_message_that_keeps_failing_is_given_up_and_logged_once(caplog):
 
     stuck = FactExtractor(opener=cut_off, sleep=no_pause)
     assert stuck.extract(["I moved to York"]).failed[1].startswith("reply cut off at max_tokens")
-    assert stuck.calls == 2
+    assert stuck.calls == 3  # the first try, the retry with more room, and the one rescue with thinking off
 
 
 def test_kept_replies_are_bounded():
     extractor = FactExtractor(opener=model("x" * (MAX_KEPT_REPLY_CHARS + 500)), sleep=no_pause)
     for _ in range(MAX_KEPT_REPLIES):
         extractor.extract(["I moved to York"])
-    assert extractor.failures == 2 * MAX_KEPT_REPLIES and len(extractor.bad_replies) == MAX_KEPT_REPLIES
+    # three failed calls a turn: the first try, the retry, and the last call with the model's thinking off
+    assert extractor.failures == 3 * MAX_KEPT_REPLIES and len(extractor.bad_replies) == MAX_KEPT_REPLIES
     assert all(len(kept["reply"]) == MAX_KEPT_REPLY_CHARS for kept in extractor.bad_replies)
 
 
@@ -460,6 +463,285 @@ def test_extractor_settings_come_from_the_environment():
         {"SEVERIAN_FACTS_MODEL": "m", "SEVERIAN_FACTS_URL": "http://x/v1", "SEVERIAN_FACTS_TIMEOUT": "5"}
     )
     assert (custom.model, custom.url, custom.timeout) == ("m", "http://x/v1", 5.0)
+
+
+def picky(seen: list, refuses, body: bytes, *, status: int = 400, reply: str = '{"1": ["The user moved to York."]}'):
+    """An endpoint that answers every request ``refuses`` accepts the field of with an HTTP error."""
+
+    def opener(request, timeout):
+        sent = json.loads(request.data)
+        seen.append(sent)
+        if refuses(sent):
+            raise HTTPError("http://127.0.0.1:8091", status, "Bad Request", hdrs=None, fp=io.BytesIO(body))  # type: ignore[arg-type]
+        return _Reply({"choices": [{"message": {"content": reply}, "finish_reason": "stop"}]})
+
+    return opener
+
+
+NAMES_THINKING = b'{"error": {"message": "Unrecognized request argument supplied: chat_template_kwargs"}}'
+NAMES_NOTHING = b'{"error": "bad request"}'
+
+# A thinking model spends ``max_tokens`` on hidden reasoning first (measured 2026-12-03 on the live model: 13 of the 38
+# fact jobs that had failed for good were an empty answer beside a full reasoning field). Switching that off changes
+# what the model finds, though: on 50 ordinary turns it returned 3.42 facts a turn with thinking off against 0.92 with
+# it on, and 1.08 a turn is what the store holds. So the switch rescues a failing call; it is not for every call.
+CUT_OFF_EMPTY = ("", "length")  # the thinking used the whole budget: nothing visible, only reasoning
+CUT_OFF_LIST = ('{"1": ["The user', "length")  # the answer itself ran out of room
+PROSE = ("Sorry, I can't help with that.", "stop")
+ANSWER = ('{"1": ["The user moved to York."]}', "stop")
+
+
+def scripted(steps: list[tuple[str, str]], seen: list | None = None):
+    """An endpoint answering request n with steps[n]; the last step repeats. Every request is kept in ``seen``."""
+    queue = list(steps)
+
+    def opener(request, timeout):
+        if seen is not None:
+            seen.append(json.loads(request.data))
+        content, finish = queue.pop(0) if len(queue) > 1 else queue[0]
+        message = {"content": content}
+        if not content:
+            message["reasoning_content"] = "Let me think about what the user said, step by step. " * 20
+        return _Reply({"choices": [{"message": message, "finish_reason": finish}]})
+
+    return opener
+
+
+def thinking_sent(seen: list) -> list[bool]:
+    return ["chat_template_kwargs" in sent for sent in seen]
+
+
+def test_a_call_that_works_leaves_the_models_thinking_alone():
+    seen: list = []
+    extractor = FactExtractor(opener=scripted([ANSWER], seen), sleep=no_pause)
+    assert extractor.extract(["I moved to York"]) == Extraction(facts={1: ["The user moved to York."]})
+    assert thinking_sent(seen) == [False] and (extractor.calls, extractor.rescues) == (1, 0)
+
+
+@pytest.mark.parametrize("cut_off", [CUT_OFF_EMPTY, CUT_OFF_LIST], ids=["no answer at all", "half an answer"])
+def test_a_reply_cut_off_twice_is_asked_once_more_with_the_models_thinking_off(cut_off):
+    seen: list = []
+    extractor = FactExtractor(opener=scripted([cut_off, cut_off, ANSWER], seen), sleep=no_pause)
+    assert extractor.extract(["I moved to York"]) == Extraction(facts={1: ["The user moved to York."]})
+    assert thinking_sent(seen) == [False, False, True]
+    assert seen[2]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert seen[1]["max_tokens"] == 2 * seen[0]["max_tokens"] == seen[2]["max_tokens"]
+    # A model that is not thinking answers in prose unless it is told to reply in JSON, so the last call always says so:
+    # measured 2026-12-04 on the two inputs a cut-off rescue lost in a worker rehearsal, 0 of 10 calls without the
+    # reminder gave a usable reply and 10 of 10 with it did.
+    assert seen[2]["messages"][1]["content"].endswith(JSON_ONLY)
+    assert not seen[1]["messages"][1]["content"].endswith(JSON_ONLY)  # the retry before it is as it always was
+    assert (extractor.calls, extractor.failures, extractor.rescues, extractor.rescued) == (3, 2, 1, 1)
+    assert (extractor.failed_batches, extractor.given_up) == (0, 0)
+
+
+def test_what_the_first_retry_can_fix_is_never_rescued():
+    """The switch only ever replaces a failure, so a turn that worked before still gets the answer it got before."""
+    seen: list = []
+    extractor = FactExtractor(opener=scripted([CUT_OFF_LIST, ANSWER], seen), sleep=no_pause)
+    assert extractor.extract(["I moved to York"]).facts == {1: ["The user moved to York."]}
+    assert thinking_sent(seen) == [False, False] and (extractor.calls, extractor.rescues) == (2, 0)
+
+
+@pytest.mark.parametrize("first", [PROSE, CUT_OFF_EMPTY], ids=["unreadable from the start", "cut off, then unreadable"])
+def test_an_unreadable_reply_that_survives_the_retry_is_asked_once_more_with_the_models_thinking_off(first):
+    """A reply cut off by thinking can come back as prose once the retry gives it room: that is the same fault."""
+    seen: list = []
+    extractor = FactExtractor(opener=scripted([first, PROSE, ANSWER], seen), sleep=no_pause)
+    assert extractor.extract(["I moved to York"]).facts == {1: ["The user moved to York."]}
+    assert thinking_sent(seen) == [False, False, True]
+    assert seen[2]["messages"][1]["content"].endswith(JSON_ONLY)  # the reminder the retry had stays on the last call
+    assert (extractor.calls, extractor.rescues, extractor.rescued) == (3, 1, 1)
+
+
+def test_a_server_fault_is_never_rescued_because_thinking_has_nothing_to_do_with_it():
+    seen: list = []
+    extractor = FactExtractor(opener=unavailable(seen), sleep=no_pause)
+    got = extractor.extract(["I moved to York"])
+    assert got.retryable == frozenset({1}) and thinking_sent(seen) == [False, False]
+    assert (extractor.calls, extractor.rescues) == (2, 0)
+
+
+def test_a_rescue_that_fails_too_is_the_end_and_the_reason_says_so():
+    seen: list = []
+    extractor = FactExtractor(opener=scripted([CUT_OFF_LIST], seen), sleep=no_pause)
+    got = extractor.extract(["I moved to York"])
+    assert got.facts == {} and got.retryable == frozenset()
+    assert got.failed[1].startswith("reply cut off at max_tokens, even with thinking off (reply: ")
+    assert thinking_sent(seen) == [False, False, True]
+    assert (extractor.calls, extractor.rescues, extractor.rescued, extractor.given_up) == (3, 1, 0, 1)
+
+
+def test_a_batch_the_split_can_handle_is_never_rescued_as_a_whole():
+    """What worked before (the halves, asked as they always were) is unchanged: no thinking switch is sent."""
+    seen: list = []
+    extractor = FactExtractor(opener=scripted([CUT_OFF_LIST, CUT_OFF_LIST, ANSWER], seen), sleep=no_pause)
+    got = extractor.extract(["one", "two"])
+    assert got.facts == {1: ["The user moved to York."], 2: ["The user moved to York."]} and got.failed == {}
+    assert batch_sizes(seen) == [2, 2, 1, 1] and thinking_sent(seen) == [False] * 4
+    assert (extractor.splits, extractor.rescues) == (1, 0)
+
+
+def test_the_message_a_split_leaves_alone_gets_the_last_call_and_nothing_else_does():
+    seen: list = []
+    extractor = FactExtractor(opener=scripted([CUT_OFF_LIST, CUT_OFF_LIST, CUT_OFF_LIST, ANSWER], seen), sleep=no_pause)
+    got = extractor.extract(["one", "two"])
+    assert got.facts == {1: ["The user moved to York."], 2: ["The user moved to York."]} and got.failed == {}
+    assert batch_sizes(seen) == [2, 2, 1, 1, 1]  # the pair twice, half one (cut off), its last call, half two
+    assert thinking_sent(seen) == [False, False, False, True, False]
+    # This is the path a batch takes in the worker, and a half is asked once only, so its last call is the one that
+    # needs the JSON reminder (a half cut off first got no retry, hence no reminder, before it).
+    ended = [sent["messages"][1]["content"].endswith(JSON_ONLY) for sent in seen]
+    assert ended == [False, False, False, True, False]
+    assert (extractor.splits, extractor.rescues, extractor.rescued) == (1, 1, 1)
+
+
+def test_every_message_a_batch_gives_up_costs_one_last_call_and_no_more():
+    seen: list = []
+    extractor = FactExtractor(opener=scripted([CUT_OFF_LIST], seen), sleep=no_pause)
+    got = extractor.extract(["one", "two"])
+    assert got.facts == {} and sorted(got.failed) == [1, 2] and got.retryable == frozenset()
+    cause = "reply cut off at max_tokens, even with thinking off"
+    assert all(reason.startswith(cause) for reason in got.failed.values())
+    assert batch_sizes(seen) == [2, 2, 1, 1, 1, 1]  # the pair twice, then each half and its last call
+    assert thinking_sent(seen) == [False, False, False, True, False, True]
+    assert (extractor.calls, extractor.rescues, extractor.rescued, extractor.given_up) == (6, 2, 0, 2)
+
+
+def test_the_rescue_is_for_one_call_so_the_next_batch_starts_with_thinking_left_on():
+    seen: list = []
+    extractor = FactExtractor(opener=scripted([CUT_OFF_LIST, CUT_OFF_LIST, ANSWER, ANSWER], seen), sleep=no_pause)
+    extractor.extract(["I moved to York"])
+    extractor.extract(["I like tea"])
+    assert thinking_sent(seen) == [False, False, True, False]
+
+
+def test_thinking_can_be_switched_off_for_every_call_or_left_on_for_every_call():
+    seen: list = []
+    FactExtractor(opener=scripted([ANSWER], seen), thinking="off").extract(["I moved to York"])
+    assert thinking_sent(seen) == [True] and seen[0]["chat_template_kwargs"] == {"enable_thinking": False}
+    seen.clear()
+    on = FactExtractor(opener=scripted([CUT_OFF_LIST], seen), sleep=no_pause, thinking="on")
+    got = on.extract(["I moved to York"])
+    assert thinking_sent(seen) == [False, False] and list(got.failed) == [1]  # nothing sent about thinking
+    assert on.rescues == 0
+    seen.clear()
+    off = FactExtractor(opener=scripted([CUT_OFF_LIST], seen), sleep=no_pause, thinking="off")
+    assert list(off.extract(["I moved to York"]).failed) == [1]
+    assert thinking_sent(seen) == [True, True] and off.rescues == 0  # already off on every call: nothing left to try
+
+
+def test_thinking_comes_from_the_environment():
+    def mode(word: str) -> str:
+        return FactExtractor.from_env({"SEVERIAN_FACTS_THINKING": word}).thinking
+
+    assert FactExtractor.from_env({}).thinking == "rescue" and FactExtractor().thinking == "rescue"
+    assert {mode(word) for word in ("", "rescue", " Rescue ")} == {"rescue"}
+    assert {mode(word) for word in ("1", "true", "YES", " on ")} == {"on"}
+    assert {mode(word) for word in ("0", "false", "no", "off")} == {"off"}
+
+
+def test_an_unknown_thinking_word_falls_back_to_the_rescue_and_says_so(caplog):
+    with caplog.at_level(logging.WARNING, logger="severian.application.userfacts"):
+        assert FactExtractor.from_env({"SEVERIAN_FACTS_THINKING": "sometimes"}).thinking == "rescue"
+    assert "SEVERIAN_FACTS_THINKING" in caplog.text and "sometimes" in caplog.text
+
+
+def cut_off_and_picky(seen: list, body: bytes):
+    """An endpoint whose every plain request is cut off and which refuses the thinking field."""
+
+    def opener(request, timeout):
+        sent = json.loads(request.data)
+        seen.append(sent)
+        if "chat_template_kwargs" in sent:
+            raise HTTPError("http://127.0.0.1:8091", 400, "Bad Request", hdrs=None, fp=io.BytesIO(body))  # type: ignore[arg-type]
+        return _Reply({"choices": [{"message": {"content": CUT_OFF_LIST[0]}, "finish_reason": "length"}]})
+
+    return opener
+
+
+@pytest.mark.parametrize("body", [NAMES_THINKING, NAMES_NOTHING], ids=["names the field", "names nothing"])
+def test_an_endpoint_that_refuses_the_rescue_is_remembered_and_the_cut_off_stays_the_reason(body):
+    """The refused request differs from the one just cut off only by the field, so the field is what it refused."""
+    seen: list = []
+    extractor = FactExtractor(opener=cut_off_and_picky(seen, body), sleep=no_pause)
+    got = extractor.extract(["I moved to York"])
+    assert thinking_sent(seen) == [False, False, True]  # no plain fourth request repeating the one just cut off
+    # the reason is the cut-off: not the refusal, and not "even with thinking off", which was never tried
+    assert got.failed[1].startswith("reply cut off at max_tokens (reply: ")
+    assert extractor.rejected_extras == ["chat_template_kwargs"]
+    seen.clear()
+    extractor.extract(["I like tea"])
+    assert thinking_sent(seen) == [False, False]  # remembered: the same endpoint is not asked again
+
+
+def test_a_server_fault_during_the_rescue_is_a_server_fault_and_not_a_refusal():
+    seen: list = []
+
+    def opener(request, timeout):
+        seen.append(json.loads(request.data))
+        if "chat_template_kwargs" in seen[-1]:
+            body = io.BytesIO(b"loading model")
+            raise HTTPError("http://127.0.0.1:8091", 503, "Service Unavailable", hdrs=None, fp=body)  # type: ignore[arg-type]
+        return _Reply({"choices": [{"message": {"content": CUT_OFF_LIST[0]}, "finish_reason": "length"}]})
+
+    extractor = FactExtractor(opener=opener, sleep=no_pause)
+    got = extractor.extract(["I moved to York"])
+    assert got.retryable == frozenset({1}) and "HTTP Error 503" in got.failed[1]
+    assert extractor.rejected_extras == []
+    seen.clear()
+    extractor.extract(["I like tea"])
+    assert thinking_sent(seen) == [False, False, True]  # the rescue is still tried next time
+
+
+def test_an_endpoint_that_refuses_the_thinking_switch_is_asked_again_without_it():
+    seen: list = []
+    refuses_thinking = picky(seen, lambda sent: "chat_template_kwargs" in sent, NAMES_THINKING)
+    extractor = FactExtractor(opener=refuses_thinking, thinking="off")
+    assert extractor.extract(["I moved to York"]) == Extraction(facts={1: ["The user moved to York."]})
+    assert ["chat_template_kwargs" in sent for sent in seen] == [True, False]
+    assert (extractor.calls, extractor.failures, extractor.retries) == (1, 0, 0)  # one call that worked
+    assert extractor.rejected_extras == ["chat_template_kwargs"]
+    extractor.extract(["I like tea"])  # remembered: the refusal is not paid for again
+    assert ["chat_template_kwargs" in sent for sent in seen] == [True, False, False]
+
+
+def test_a_refusal_that_names_no_field_is_retried_without_the_extras_and_remembered_when_that_works():
+    seen: list = []
+    refuses_thinking = picky(seen, lambda sent: "chat_template_kwargs" in sent, NAMES_NOTHING)
+    extractor = FactExtractor(opener=refuses_thinking, thinking="off")
+    assert extractor.extract(["I moved to York"]).facts == {1: ["The user moved to York."]}
+    assert extractor.rejected_extras == ["chat_template_kwargs"]
+    extractor.extract(["I like tea"])
+    assert "chat_template_kwargs" not in seen[-1]
+
+
+def test_a_refusal_that_is_not_about_the_extras_fails_plainly_and_switches_nothing_off():
+    seen: list = []
+    extractor = FactExtractor(
+        opener=picky(seen, lambda sent: True, b'{"error": "prompt too long"}'), sleep=no_pause, thinking="off"
+    )
+    got = extractor.extract(["I moved to York"])
+    assert got.facts == {} and got.failed[1].startswith("HTTP Error 400") and got.retryable == frozenset()
+    assert extractor.rejected_extras == []
+    seen.clear()
+    extractor.extract(["I like tea"])
+    assert "chat_template_kwargs" in seen[0]  # the next call still asks for it
+
+
+def test_a_server_fault_is_never_mistaken_for_a_refusal_of_the_extras():
+    calls: list = []
+    extractor = FactExtractor(opener=unavailable(calls), sleep=no_pause, thinking="off")
+    extractor.extract(["I moved to York"])
+    assert extractor.rejected_extras == [] and all("chat_template_kwargs" in sent for sent in calls)
+
+
+def test_with_nothing_optional_sent_a_refusal_is_not_retried_as_one():
+    seen: list = []
+    extractor = FactExtractor(opener=picky(seen, lambda sent: True, NAMES_NOTHING), sleep=no_pause, thinking="on")
+    extractor.extract(["I moved to York"])
+    assert len(seen) == 2  # the first try and the one nudged retry; no extra attempt without extras
+    assert all("chat_template_kwargs" not in sent for sent in seen)
 
 
 def test_nothing_to_send_means_no_call():

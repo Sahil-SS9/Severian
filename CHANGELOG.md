@@ -24,6 +24,18 @@ variables; see the Configuration table in the [README](README.md).
   (`datestamps.undated`); without that, 12 correctly dated facts were reported as unsupported.
 
 ### Fixed
+- **A fact call the model cannot answer gets one last try with its thinking off (`SEVERIAN_FACTS_THINKING`).** On the
+  live model the hidden reasoning counts against the reply's token budget, so a long message could spend all of it and
+  come back with an empty answer (13 of the 38 fact jobs that had failed for good by 2026-12-03), and a reply cut off by
+  thinking can come back as prose once the retry gives it room. A message that is about to be given up (after the retry,
+  and after any split has left it alone) now gets one more call with `chat_template_kwargs: {"enable_thinking": false}`
+  and the JSON-only reminder (a model that is not thinking answers in prose unless told to reply in JSON).
+  Only a turn that would have been lost is asked differently, so what worked before is unchanged. A job that fails even
+  then records `even with thinking off`. `SEVERIAN_FACTS_THINKING=off` turns thinking off for every call; it is not the
+  default because on 50 ordinary turns it found 3.42 facts a turn against 0.92 with thinking on (the store holds 1.08 for
+  the same turns), so it would change what is stored. `=on` never turns it off. An endpoint that refuses the field
+  (HTTP 400/422) is not asked again with it; a refusal that names no field is retried without the optional fields and
+  remembered only if that works, and a server fault is never read as a refusal or rescued.
 - **Hermes's own messages are no longer read as the user's words.** Hermes writes to itself in the user's seat:
   background-process and delegation notices, kanban board updates, goal and judge nudges, heartbeats, and the gateway's
   "could not see the image" line. In a copy of the live store taken on 2026-12-03 these were 1,703 of the 5,675 turns

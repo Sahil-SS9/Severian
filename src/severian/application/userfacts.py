@@ -53,6 +53,23 @@ MAX_KEPT_REPLIES = 50  # bad replies kept per extractor, so failures can be read
 MAX_KEPT_REPLY_CHARS = 4000
 _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off"}
+# Thinking (SEVERIAN_FACTS_THINKING). The facts model reasons before it answers, and that reasoning counts against
+# ``max_tokens``: on the live model 13 of the 38 fact jobs that had failed for good by 2026-12-03 were an empty answer
+# beside a full reasoning field. Switching it off cures that but also changes what the model finds: on 50 ordinary
+# turns (2026-12-04) it returned 3.42 facts a turn with thinking off and 0.92 with it on, and the store holds 1.08 for
+# the same turns. So by default ("rescue") calls are made as they always were, and thinking is switched off for one
+# call only: the last one, for a message that is about to be given up. "off" switches it off for every call; "on"
+# never does.
+THINKING_MODES = ("rescue", "on", "off")
+THINKING_OFF: dict[str, Any] = {"chat_template_kwargs": {"enable_thinking": False}}
+_THINKING_FIELD = "chat_template_kwargs"
+# Optional request fields (today only that one): an endpoint that refuses a field is not sent it again, so a server
+# that does not know the field still works. What a refusal may call each field: the field itself, or the setting in it.
+_REFUSAL_NAMES = {_THINKING_FIELD: (_THINKING_FIELD, "enable_thinking")}
+# The operator's switch that stops sending each one, quoted in the notice when an endpoint refuses it.
+_STOP_SWITCH = {_THINKING_FIELD: "SEVERIAN_FACTS_THINKING=on"}
+# A server that answers 400/422 is saying this request's shape is wrong: not busy, not away, so no pause helps.
+REFUSED_STATUSES = frozenset({400, 422})
 # 0.6.3: the server is away, not busy. A gateway with no model behind it (503 no_backend), a model still
 # loading (503 Loading model) and a broken proxy (502/504) say so with these; 409/429/500 stay "busy".
 DOWN_STATUSES = frozenset({502, 503, 504})
@@ -62,6 +79,22 @@ PROBE_TIMEOUT_S = 3.0  # the endpoint check before a facts pass: a cheap GET, ne
 def user_facts_enabled(env: Mapping[str, str] | None = None) -> bool:
     values = os.environ if env is None else env
     return values.get("SEVERIAN_USER_FACTS", "").strip().lower() in _TRUE
+
+
+def thinking_mode(word: str) -> str:
+    """What ``SEVERIAN_FACTS_THINKING`` says: ``rescue`` (unset), ``on``/``1``/``true`` or ``off``/``0``/``false``.
+
+    A word that is none of those is a typo, not a decision: the default applies and the log says so.
+    """
+    word = word.strip().lower()
+    if word in ("", "rescue"):
+        return "rescue"
+    if word in _TRUE:
+        return "on"
+    if word in _FALSE:
+        return "off"
+    _log.warning("SEVERIAN_FACTS_THINKING=%r is not rescue, on or off; using rescue", word)
+    return "rescue"
 
 
 def facts_skip_profiles(env: Mapping[str, str] | None = None) -> frozenset[str]:
@@ -295,10 +328,18 @@ class FactCallError(Exception):
     ``transient`` marks a server or network fault: a pause might help, a smaller batch would not.
     ``cut_off`` marks a reply that hit the token limit: more room might help.
     ``down`` (transient only) marks a server that is away rather than busy (0.6.3).
+    ``status`` is the HTTP status when the server answered with an error (it tells a refusal from a fault).
     """
 
     def __init__(
-        self, reason: str, *, reply: str = "", transient: bool = False, cut_off: bool = False, down: bool = False
+        self,
+        reason: str,
+        *,
+        reply: str = "",
+        transient: bool = False,
+        cut_off: bool = False,
+        down: bool = False,
+        status: int | None = None,
     ) -> None:
         super().__init__(reason)
         self.reason = reason
@@ -306,6 +347,7 @@ class FactCallError(Exception):
         self.transient = transient
         self.cut_off = cut_off
         self.down = down
+        self.status = status
 
     def describe(self) -> str:
         """The reason and the start of the reply: what a given-up turn's job keeps as its error."""
@@ -330,12 +372,18 @@ class FactExtractor:
         sleep: Callable[[float], None] = time.sleep,
         probe: bool = True,
         probe_timeout: float = PROBE_TIMEOUT_S,
+        thinking: str = "rescue",
     ) -> None:
+        if thinking not in THINKING_MODES:
+            raise ValueError(f"thinking must be one of {', '.join(THINKING_MODES)}, not {thinking!r}")
         self.url = url
         self.model = model
         self.timeout = timeout
         self.probe_enabled = probe
         self.probe_timeout = probe_timeout
+        self.thinking = thinking  # see THINKING_OFF: "rescue" (default), "on" (never off) or "off" (every call)
+        self._extras: dict[str, Any] = dict(THINKING_OFF) if thinking == "off" else {}  # sent with every call
+        self.rejected_extras: list[str] = []  # optional fields the endpoint refused, so the cost is paid once
         self._down_seen = False
         self._open = opener or urllib.request.urlopen
         self._sleep = sleep
@@ -348,6 +396,8 @@ class FactExtractor:
         self.first_failures = 0  # batches whose first call failed
         self.retries = 0
         self.splits = 0
+        self.rescues = 0  # last-resort calls, made with thinking off for a message about to be given up
+        self.rescued = 0  # of those, the calls that gave a usable reply
         self.failed_batches = 0  # batches with at least one message given up
         self.given_up = 0  # messages given up
         self.bad_replies: list[dict[str, Any]] = []
@@ -361,6 +411,7 @@ class FactExtractor:
             timeout=float(values.get("SEVERIAN_FACTS_TIMEOUT", "60")),
             probe=values.get("SEVERIAN_FACTS_PROBE", "").strip().lower() not in _FALSE,
             probe_timeout=float(values.get("SEVERIAN_FACTS_PROBE_TIMEOUT", str(PROBE_TIMEOUT_S))),
+            thinking=thinking_mode(values.get("SEVERIAN_FACTS_THINKING", "")),
         )
 
     def probe(self) -> EndpointStatus:
@@ -404,10 +455,13 @@ class FactExtractor:
         """Facts per message number (1-based, in the order given), and the messages given up on.
 
         A failed call keeps its reply and the batch is retried once: after a pause when the server
-        or network failed, with twice the room when the reply was cut off. If the retry fails too,
-        a reply problem splits the batch in half and each half is tried once, splitting again while
-        it fails, so one unreadable message costs only its own facts. A server or network fault is
-        never split (a smaller batch would not help): the batch is given up.
+        or network failed, with twice the room when the reply was cut off. If the retry fails too, a
+        reply problem splits the batch in half and each half is tried once, splitting again while it
+        fails, so one unreadable message costs only its own facts. A server or network fault is never
+        split (a smaller batch would not help): the batch is given up. A single message about to be
+        given up for a reply problem is asked once more with the model's thinking off (see
+        ``THINKING_OFF``): only what would have been lost is asked differently, so what worked before
+        is unchanged.
         """
         if not messages:
             return Extraction()
@@ -463,6 +517,17 @@ class FactExtractor:
         retryable: set[int],
         error: FactCallError,
     ) -> None:
+        if len(messages) == 1 and not error.transient and self._can_rescue():
+            # This message is about to be given up. The one thing not yet tried is a call that spends none of its
+            # room on thinking; nothing that worked before is asked this way, only what would have been lost.
+            try:
+                found = self._rescue(messages, error)
+            except FactCallError as still:
+                error = still
+            else:
+                for number, items in found.items():
+                    facts[offset + number] = items
+                return
         if error.transient or len(messages) == 1:
             numbers = range(offset + 1, offset + len(messages) + 1)
             failed.update({number: error.describe() for number in numbers})
@@ -475,12 +540,47 @@ class FactExtractor:
         self._attempt(messages[:half], offset, facts, failed, retryable, top=False)
         self._attempt(messages[half:], offset + half, facts, failed, retryable, top=False)
 
-    def _call(self, messages: list[str], *, room: int = 1, nudge: bool = False) -> dict[int, list[str]]:
-        """One model call; any problem becomes a FactCallError, counted and kept."""
+    def _can_rescue(self) -> bool:
+        """The rescue belongs to the default mode, and only to an endpoint that has not refused the thinking field."""
+        return self.thinking == "rescue" and _THINKING_FIELD not in self.rejected_extras
+
+    def _rescue(self, messages: list[str], because: FactCallError) -> dict[int, list[str]]:
+        """The last call for a message about to be given up: asked once more with the model's thinking off.
+
+        ``because`` is the failure that earned it. The call has twice the room and always the JSON-only reminder: a
+        model that is not thinking answers in prose, or a line per fact, unless it is told to reply in JSON (2026-12-04,
+        the two inputs a cut-off rescue had lost: 0 of 10 calls usable without the reminder, 10 of 10 with it). If this
+        call fails too the failure says so (``even with thinking off``). If the endpoint refuses the field,
+        ``because`` stays the reason: thinking was never off, so there is nothing to report about it.
+        """
+        _log.info("fact reply failed (%s); asking once more with thinking off", because.reason)
+        try:
+            return self._call(messages, room=2, nudge=True, rescue=True)
+        except FactCallError as error:
+            if error.status in REFUSED_STATUSES:
+                raise because from error
+            raise FactCallError(
+                f"{error.reason}, even with thinking off",
+                reply=error.reply,
+                transient=error.transient,
+                cut_off=error.cut_off,
+                down=error.down,
+                status=error.status,
+            ) from error
+
+    def _call(
+        self, messages: list[str], *, room: int = 1, nudge: bool = False, rescue: bool = False
+    ) -> dict[int, list[str]]:
+        """One model call; any problem becomes a FactCallError, counted and kept (``rescue``: see ``_rescue``)."""
         self.calls += 1
+        if rescue:
+            self.rescues += 1
         started = time.perf_counter()
         try:
-            return self._request(messages, room=room, nudge=nudge)
+            found = self._request(messages, room=room, nudge=nudge, rescue=rescue)
+            if rescue:
+                self.rescued += 1
+            return found
         except Exception as exc:  # facts are optional; never let a model fault escape
             error = exc if isinstance(exc, FactCallError) else FactCallError(f"{type(exc).__name__}: {exc}")
             self.failures += 1
@@ -494,32 +594,21 @@ class FactExtractor:
         finally:
             self.timings.append(time.perf_counter() - started)
 
-    def _request(self, messages: list[str], *, room: int, nudge: bool = False) -> dict[int, list[str]]:
+    def _request(
+        self, messages: list[str], *, room: int, nudge: bool = False, rescue: bool = False
+    ) -> dict[int, list[str]]:
         numbered = "\n".join(f"[{number}] {text[:MAX_MESSAGE_CHARS]}" for number, text in enumerate(messages, 1))
         if nudge:
             numbered += f"\n\n{JSON_ONLY}"
-        body = json.dumps(
+        payload = self._send(
             {
                 "model": self.model,
                 "temperature": 0,
                 "max_tokens": min(4096, room * min(2048, 256 + 192 * len(messages))),
                 "messages": [{"role": "system", "content": _PROMPT}, {"role": "user", "content": numbered}],
-            }
-        ).encode()
-        request = urllib.request.Request(  # noqa: S310 - operator-configured local URL
-            self.url, data=body, headers={"Content-Type": "application/json"}, method="POST"
+            },
+            rescue=rescue,
         )
-        try:
-            with self._open(request, timeout=self.timeout) as response:
-                payload = json.loads(response.read())
-        except urllib.error.HTTPError as exc:  # the server answered with an error status
-            # 409 = the gateway is still serving an identical request (our timed-out first try): busy, not bad.
-            transient = exc.code >= 500 or exc.code in (409, 429)
-            raise FactCallError(
-                str(exc), reply=_error_body(exc), transient=transient, down=exc.code in DOWN_STATUSES
-            ) from exc
-        except (OSError, http.client.HTTPException) as exc:  # refused, reset or timed out: the server is away
-            raise FactCallError(str(exc) or type(exc).__name__, transient=True, down=True) from exc
         usage = payload.get("usage") or {}
         self.prompt_tokens += int(usage.get("prompt_tokens") or 0)
         self.completion_tokens += int(usage.get("completion_tokens") or 0)
@@ -533,6 +622,75 @@ class FactExtractor:
         if found is None:
             raise FactCallError("no JSON object or list in the reply", reply=reply)
         return clean_facts(found, count=len(messages))
+
+    def _send(self, base: dict[str, Any], *, rescue: bool = False) -> dict[str, Any]:
+        """One request with the optional fields; an endpoint that refuses them is asked again without.
+
+        A 400/422 that names a field drops that field for good. One that names none drops them all for this
+        request, and for good only if that request then works (so an unrelated refusal, such as a prompt that
+        is too long, switches nothing off). A server fault is never read as a refusal. Every pass drops at
+        least one field, so this ends.
+
+        ``rescue`` adds the thinking-off field to this request alone, and is the exception to the above: it repeats
+        a request the endpoint already answered, so a refusal is the field's doing. It is remembered and raised,
+        not retried, because the plain request would only fail again.
+        """
+        extras = dict(self._extras)
+        if rescue:
+            extras.update(THINKING_OFF)
+        unnamed: set[str] = set()
+        while True:
+            try:
+                payload = self._post({**base, **extras})
+            except FactCallError as error:
+                if error.status not in REFUSED_STATUSES or not extras:
+                    raise
+                if rescue:
+                    self._refuse({_THINKING_FIELD})
+                    raise
+                said = error.reply.casefold()
+                named = {name for name in extras if any(alias in said for alias in _REFUSAL_NAMES[name])}
+                if named:
+                    self._refuse(named)
+                    extras = {name: value for name, value in extras.items() if name not in named}
+                else:
+                    unnamed |= set(extras)
+                    extras = {}
+                continue
+            if unnamed:
+                self._refuse(unnamed)
+            return payload
+
+    def _refuse(self, names: set[str]) -> None:
+        """The endpoint does not take these optional fields: stop sending them, and say so once."""
+        for name in sorted(names):
+            self._extras.pop(name, None)
+            if name not in self.rejected_extras:
+                self.rejected_extras.append(name)
+        _log.warning(
+            "fact endpoint %s does not take %s; sending without it from now on (set %s to match this endpoint "
+            "and stop this notice)",
+            self.url,
+            ", ".join(sorted(names)),
+            " and ".join(_STOP_SWITCH[name] for name in sorted(names)),
+        )
+
+    def _post(self, fields: dict[str, Any]) -> dict[str, Any]:
+        request = urllib.request.Request(  # noqa: S310 - operator-configured local URL
+            self.url, data=json.dumps(fields).encode(), headers={"Content-Type": "application/json"}, method="POST"
+        )
+        try:
+            with self._open(request, timeout=self.timeout) as response:
+                payload: dict[str, Any] = json.loads(response.read())
+        except urllib.error.HTTPError as exc:  # the server answered with an error status
+            # 409 = the gateway is still serving an identical request (our timed-out first try): busy, not bad.
+            transient = exc.code >= 500 or exc.code in (409, 429)
+            raise FactCallError(
+                str(exc), reply=_error_body(exc), transient=transient, down=exc.code in DOWN_STATUSES, status=exc.code
+            ) from exc
+        except (OSError, http.client.HTTPException) as exc:  # refused, reset or timed out: the server is away
+            raise FactCallError(str(exc) or type(exc).__name__, transient=True, down=True) from exc
+        return payload
 
 
 def _error_body(error: urllib.error.HTTPError) -> str:

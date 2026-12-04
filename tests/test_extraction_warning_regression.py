@@ -11,9 +11,10 @@ class FailureWarnings(unittest.TestCase):
         with patch.object(extractor, "_request", side_effect=error):
             with self.assertLogs("severian.application.userfacts", level="WARNING") as logs:
                 result = extractor.extract(["I have a bike."])
-        self.assertEqual(extractor.calls, 2)
-        self.assertEqual(extractor.failures, 2)
-        self.assertEqual(len(logs.output), 2)
+        # the first try, the retry, and the last call (with the model's thinking off) for a message about to be lost
+        self.assertEqual(extractor.calls, 3)
+        self.assertEqual(extractor.failures, 3)
+        self.assertEqual(len(logs.output), 3)
         self.assertTrue(result.failed)
 
 
