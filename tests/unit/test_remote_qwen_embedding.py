@@ -513,9 +513,11 @@ def test_daemon_rejects_connections_above_its_bounded_parallelism(tmp_path: Path
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as overflow:
                 overflow.settimeout(1)
                 overflow.connect(str(path))
-                overflow.sendall(b'{"op":"health"}\n')
-                overflow.shutdown(socket.SHUT_WR)
+                # The daemon rejects an over-limit client by closing it straight after accept. Depending on timing
+                # the client sees that on the write, the shutdown or the read; each means "closed, no reply".
                 try:
+                    overflow.sendall(b'{"op":"health"}\n')
+                    overflow.shutdown(socket.SHUT_WR)
                     received = overflow.recv(1)
                 except (BrokenPipeError, ConnectionResetError):
                     received = b""
