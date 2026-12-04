@@ -199,7 +199,6 @@ def test_replay_no_marker_writes_nothing_for_searches_that_cannot_hide_it(
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
     assert payload["marker_skipped"] is True and payload["findings_detail"] is not None
-    scope = Scope(tenant_id="t1", profile_id="p1", collection_id="c1", agent_id="a1", session_id="s1")
     bundle = build_bundle(database=store[0], fts=store[1], vectors=store[2])
     try:
         memories = [
