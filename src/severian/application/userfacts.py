@@ -553,10 +553,10 @@ class FactExtractor:
 
         ``because`` is the failure that earned it. The call has twice the room and always the JSON-only reminder: a
         model that is not thinking answers in prose, or a line per fact, unless it is told to reply in JSON (2026-12-04,
-        the two inputs a cut-off rescue had lost, three runs: without the reminder 0, 5 and 5 of 10 calls were usable,
-        with it 10 of 10 each time). If this call fails too the failure says so (``even with thinking off``). If the
-        endpoint refuses the field, ``because`` stays the reason: thinking was never off, so there is nothing to report
-        about it.
+        thinking off and twice the room, on real inputs that had lost a rescue, in three runs: without the reminder 0 of
+        10, 5 of 15 and 5 of 15 calls were usable, with it 10 of 10, 15 of 15 and 15 of 15). If this call fails too the
+        failure says so (``even with thinking off``). If the endpoint refuses the field, ``because`` stays the reason:
+        thinking was never off, so there is nothing to report about it.
         """
         _log.info("fact reply failed (%s); asking once more with thinking off", because.reason)
         try:

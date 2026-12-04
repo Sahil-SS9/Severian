@@ -540,7 +540,8 @@ def test_a_reply_cut_off_twice_is_asked_once_more_with_the_models_thinking_off(c
     assert seen[1]["max_tokens"] == 2 * seen[0]["max_tokens"] == seen[2]["max_tokens"]
     # A model that is not thinking answers in prose unless it is told to reply in JSON, so the last call always says so:
     # measured 2026-12-04 on the two inputs a cut-off rescue lost in a worker rehearsal, 0 of 10 calls without the
-    # reminder gave a usable reply and 10 of 10 with it did.
+    # reminder gave a usable reply and 10 of 10 with it did (two later runs, on three inputs: 5 of 15 without it, 15 of
+    # 15 with it).
     assert seen[2]["messages"][1]["content"].endswith(JSON_ONLY)
     assert not seen[1]["messages"][1]["content"].endswith(JSON_ONLY)  # the retry before it is as it always was
     assert (extractor.calls, extractor.failures, extractor.rescues, extractor.rescued) == (3, 2, 1, 1)
