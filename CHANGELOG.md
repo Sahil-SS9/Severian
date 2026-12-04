@@ -31,10 +31,12 @@ variables; see the Configuration table in the [README](README.md).
   and after any split has left it alone) now gets one more call with `chat_template_kwargs: {"enable_thinking": false}`
   and the JSON-only reminder (a model that is not thinking answers in prose unless told to reply in JSON).
   Only a turn that would have been lost is asked differently, so what worked before is unchanged. A job that fails even
-  then records `even with thinking off`. `SEVERIAN_FACTS_THINKING=off` turns thinking off for every call; it is not the
-  default because on 50 ordinary turns it found 3.42 facts a turn against 0.92 with thinking on (the store holds 1.08 for
-  the same turns), so it would change what is stored. `=on` never turns it off. An endpoint that refuses the field
-  (HTTP 400/422) is not asked again with it; a refusal that names no field is retried without the optional fields and
+  then records `even with thinking off`. It is a last try, not a guarantee: the model's answer to it can depend on what
+  the server had cached from the call before, so the same job can pass on a later run. `SEVERIAN_FACTS_THINKING=off`
+  turns thinking off for every call; it is not the default because on 50 ordinary turns it found about 3 facts a turn
+  against about 1 with thinking on (two runs of the same turns: 3.4 and 3.2 against 0.9 and 1.4; the store holds 1.08
+  for them), so it would change what is stored. `=on` never turns it off. An endpoint that refuses the field (HTTP
+  400/422) is not asked again with it; a refusal that names no field is retried without the optional fields and
   remembered only if that works, and a server fault is never read as a refusal or rescued.
 - **Hermes's own messages are no longer read as the user's words.** Hermes writes to itself in the user's seat:
   background-process and delegation notices, kanban board updates, goal and judge nudges, heartbeats, and the gateway's

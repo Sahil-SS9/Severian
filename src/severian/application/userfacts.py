@@ -56,10 +56,10 @@ _FALSE = {"0", "false", "no", "off"}
 # Thinking (SEVERIAN_FACTS_THINKING). The facts model reasons before it answers, and that reasoning counts against
 # ``max_tokens``: on the live model 13 of the 38 fact jobs that had failed for good by 2026-12-03 were an empty answer
 # beside a full reasoning field. Switching it off cures that but also changes what the model finds: on 50 ordinary
-# turns (2026-12-04) it returned 3.42 facts a turn with thinking off and 0.92 with it on, and the store holds 1.08 for
-# the same turns. So by default ("rescue") calls are made as they always were, and thinking is switched off for one
-# call only: the last one, for a message that is about to be given up. "off" switches it off for every call; "on"
-# never does.
+# turns (2026-12-04, two runs) it returned 3.4 and 3.2 facts a turn with thinking off and 0.9 and 1.4 with it on, and
+# the store holds 1.08 for the same turns. So by default ("rescue") calls are made as they always were, and thinking
+# is switched off for one call only: the last one, for a message that is about to be given up. "off" switches it off
+# for every call; "on" never does.
 THINKING_MODES = ("rescue", "on", "off")
 THINKING_OFF: dict[str, Any] = {"chat_template_kwargs": {"enable_thinking": False}}
 _THINKING_FIELD = "chat_template_kwargs"

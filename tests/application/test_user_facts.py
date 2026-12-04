@@ -483,8 +483,8 @@ NAMES_NOTHING = b'{"error": "bad request"}'
 
 # A thinking model spends ``max_tokens`` on hidden reasoning first (measured 2026-12-03 on the live model: 13 of the 38
 # fact jobs that had failed for good were an empty answer beside a full reasoning field). Switching that off changes
-# what the model finds, though: on 50 ordinary turns it returned 3.42 facts a turn with thinking off against 0.92 with
-# it on, and 1.08 a turn is what the store holds. So the switch rescues a failing call; it is not for every call.
+# what the model finds, though: on 50 ordinary turns it returned about 3 facts a turn with thinking off against about 1
+# with it on (1.08 a turn is what the store holds). So the switch rescues a failing call; it is not for every call.
 CUT_OFF_EMPTY = ("", "length")  # the thinking used the whole budget: nothing visible, only reasoning
 CUT_OFF_LIST = ('{"1": ["The user', "length")  # the answer itself ran out of room
 PROSE = ("Sorry, I can't help with that.", "stop")
