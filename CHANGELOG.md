@@ -40,7 +40,13 @@ variables; see the Configuration table in the [README](README.md).
   only such a refusal counts: any other 400/422 there (a prompt too long for the context, an empty body) fails that
   one message with its original reason, remembers nothing and logs no notice, so the next message makes its own
   last try. With `=off`, a refusal that names no field is retried without the optional fields and remembered only
-  if that works. A server fault is never read as a refusal or rescued.
+  if that works. A server fault is never read as a refusal, and a message that failed on one is not given the last try.
+  If the last try itself meets a server fault (a 5xx, 409 or 429, a timeout or a refused connection), a message that
+  had failed on its reply is requeued like any other server fault (up to 6 attempts, then dead-lettered with the
+  fault as its reason) instead of failing for good as it did before the last try existed; a fault that says the
+  server is away (502, 503, 504, a refused connection or a timeout) also ends the pass. Pinned by
+  `test_a_server_fault_during_the_rescue_is_a_server_fault_and_not_a_refusal` (the call) and
+  `test_a_server_fault_on_the_last_try_requeues_a_message_that_failed_on_a_reply_problem` (through the worker).
 - **Hermes's own messages are no longer read as the user's words.** Hermes writes to itself in the user's seat:
   background-process and delegation notices, kanban board updates, goal and judge nudges, heartbeats, and the gateway's
   "could not see the image" line. In a copy of the live store taken on 2026-12-03 these were 1,703 of the 5,675 turns

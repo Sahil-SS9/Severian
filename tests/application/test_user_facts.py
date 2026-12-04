@@ -1062,6 +1062,71 @@ def test_a_turn_still_unserved_after_the_attempt_limit_is_dead_lettered_with_its
     bundle.close()
 
 
+def rescue_meets(status: int, seen: list):
+    """An endpoint whose plain requests are all cut off, and which answers the thinking-off last try with ``status``."""
+
+    def opener(request, timeout):
+        sent = json.loads(request.data)
+        seen.append(sent)
+        if "chat_template_kwargs" in sent:
+            raise HTTPError("http://127.0.0.1:8091", status, "Server fault", hdrs=None, fp=io.BytesIO(b"busy or away"))  # type: ignore[arg-type]
+        return _Reply({"choices": [{"message": {"content": CUT_OFF_LIST[0]}, "finish_reason": "length"}]})
+
+    return opener
+
+
+@pytest.mark.parametrize(
+    ("status", "endpoint"),
+    [(503, "down"), (429, "unchecked")],
+    ids=["the model is away: the pass ends", "the model is busy: the pass goes on"],
+)
+def test_a_server_fault_on_the_last_try_requeues_a_message_that_failed_on_a_reply_problem(
+    tmp_path, monkeypatch, status, endpoint
+):
+    """Review finding 3, through the worker. The reply problem alone fails the job for good (what main does). A server
+    fault on the last try makes it retryable, so the worker requeues it like any server fault: up to FACTS_MAX_ATTEMPTS
+    tries, then it is dead-lettered with the fault as its reason. (``unchecked``: the health probe is off in this test,
+    so only a fault that says the model is away changes the label.)"""
+    seen: list = []
+    extractor = FactExtractor(opener=rescue_meets(status, seen), sleep=no_pause, probe=False)
+    bundle = make_bundle(tmp_path, monkeypatch, on=True, extractor=extractor)
+    say(bundle, ("I moved to York", "ok"))
+    drain(bundle)
+    first = extract(bundle)
+    assert (first.processed, first.gave_up, first.deferred, first.endpoint) == (0, 0, 1, endpoint)
+    assert thinking_sent(seen) == [False, False, True]  # cut off, cut off again, then the last try met the fault
+    [job] = fact_jobs(bundle)
+    assert job.status == "pending" and job.attempts == 1 and f"HTTP Error {status}" in (job.last_error or "")
+    for _ in range(FACTS_MAX_ATTEMPTS - 2):
+        _due_now(bundle)
+        assert extract(bundle).deferred == 1
+    _due_now(bundle)
+    last = extract(bundle)
+    assert (last.deferred, last.gave_up, last.dead_lettered) == (0, 0, 1)
+    [job] = fact_jobs(bundle)
+    assert job.status == "dead_letter" and job.attempts == FACTS_MAX_ATTEMPTS
+    assert f"HTTP Error {status}" in (job.last_error or "")
+    bundle.close()
+
+
+def test_without_the_last_try_the_same_message_fails_for_good_as_it_did_before(tmp_path, monkeypatch):
+    """The other side of the test above: with the last try off (thinking ``on``), a reply problem is final at once."""
+    seen: list = []
+    extractor = FactExtractor(opener=rescue_meets(503, seen), sleep=no_pause, probe=False, thinking="on")
+    bundle = make_bundle(tmp_path, monkeypatch, on=True, extractor=extractor)
+    say(bundle, ("I moved to York", "ok"))
+    drain(bundle)
+    summary = extract(bundle)
+    assert (summary.processed, summary.gave_up, summary.deferred, summary.dead_lettered) == (0, 1, 0, 0)
+    assert thinking_sent(seen) == [False, False]
+    [job] = fact_jobs(bundle)
+    assert job.status == "failed" and job.attempts == 1
+    assert "reply cut off at max_tokens" in (job.last_error or "")
+    _due_now(bundle)
+    assert extract(bundle).total == 0  # final: nothing picks it up again by itself
+    bundle.close()
+
+
 def test_a_skipped_profile_never_reaches_the_model(tmp_path, monkeypatch):
     monkeypatch.setenv("SEVERIAN_FACTS_SKIP_PROFILES", "eval-bench")
     fake = FakeExtractor(lambda text: ["The user lives in York."])

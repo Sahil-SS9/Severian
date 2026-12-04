@@ -396,6 +396,12 @@ Severian is designed **local-first**. The current posture:
   field is not sent it again; the worker log says so once, naming the switch that stops the notice. Any other 400/422
   on the last try (a prompt too long for the model's context, an empty body) fails that message only and is not
   remembered, so the next message tries again. A server fault is never rescued: thinking has nothing to do with it.
+  But if the last try itself meets a server fault (a 5xx, 409 or 429, a timeout or a refused connection), the job is
+  requeued like any other server fault, up to 6 attempts and then dead-lettered with that fault as its reason, instead
+  of failing for good on its reply problem; a fault that says the server is away (502, 503, 504, a refused connection
+  or a timeout) also ends the pass. The tests that pin this are
+  `test_a_server_fault_during_the_rescue_is_a_server_fault_and_not_a_refusal` and
+  `test_a_server_fault_on_the_last_try_requeues_a_message_that_failed_on_a_reply_problem`.
 
 - **Hermes's own messages are not the user's words (unreleased).** `user_text` now returns `None` for background-process
   and delegation notices, kanban updates, goal and judge nudges, heartbeats, scheduler output and any turn ending in the
