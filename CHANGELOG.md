@@ -30,8 +30,9 @@ variables; see the Configuration table in the [README](README.md).
   built-in `cron` and `kanban` (for example `api_server`): their turns are never sent to the model. The default names
   none, so a person who talks through the API server, or any other platform, is never left out unless the operator says
   so, and nothing changes until it is set. The replay check and the quote under a fact use the same list, so
-  `dream --mode replay` (a dry run unless `--confirm` is added) reports the facts whose only source is such a turn;
-  it changes none of them, and removing them stays a separate step. Names are matched exactly as Hermes writes them.
+  `dream --mode replay` (a dry run unless `--confirm` is added) reports the facts whose only source is such a turn and
+  that carry a checkable detail (a name, place or number); it changes none of them, and removing them stays a separate
+  step. Names are matched exactly as Hermes writes them.
 
 ### Fixed
 - **A fact call the model cannot answer gets one last try with its thinking off (`SEVERIAN_FACTS_THINKING`).** On the

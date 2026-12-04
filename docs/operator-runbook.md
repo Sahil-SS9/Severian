@@ -420,11 +420,14 @@ Severian is designed **local-first**. The current posture:
   prompts through Hermes (its API server, for example). It is unset by default, and unset nothing changes. A listed
   platform's turns are never sent for facts (the fact job completes with none and no model call), and the replay check
   and the quote under a fact read them the same way, so set it wherever both the worker and the dream pass get their
-  environment. Read-only check on a copy of the store (2026-12-03): the 144 turns that came through the API server were
-  all such prompts, all written in one run on 2026-10-23, and 247 stored facts cite them (161 still active, none also
-  citing a person's turn). Facts already stored are not changed. To list them, run `severian dream --mode replay` with
-  the setting in its environment: without `--confirm` it is a dry run that changes nothing. Removing them is a
-  separate, deliberate step. While the setting is on, a person's turns on a listed platform are left out too.
+  environment. Read-only checks on copies of the store (2026-12-03, repeated on 2026-12-04 with the same counts): the
+  144 turns that came through the API server were all such prompts, all written in one run on 2026-10-23, and 247
+  stored facts cite them (on the second copy 161 still active, none also citing a person's turn). Facts already stored
+  are not changed. To list the ones the replay check can see, run `severian dream --mode replay` with the setting in
+  its environment: without `--confirm` it is a dry run that changes nothing. It only looks at active facts that carry
+  a checkable detail (a name, place or number): on the second copy that was 83 of the 161 active ones, and the other 78
+  and the 86 no longer active do not show up. Removing them is a separate, deliberate step. While the setting is on, a
+  person's turns on a listed platform are left out too.
 
 - **Bulk requeue (0.6.3).** `severian jobs requeue --database … --fts …
   --vectors … --kind extract_facts --transient` prints which `failed` jobs
