@@ -119,17 +119,21 @@ _DISPATCH = re.compile(r"work kanban task t_[0-9a-f]+")
 # turns the extractor would be given (30% of its input) and 220 of the 3,796 stored user facts, such as "The user ran a
 # background process": background-process and delegation notices, kanban board updates, goal and judge nudges, scheduler
 # output, the gateway's "could not see the image" line, and compaction notes. The openers are the wording Hermes
-# itself writes, taken from a census of that store. Anchored at the start, as upstream's own memory-provider filter
-# is: a person talking about one of these mid-message is still the user.
+# itself writes, taken from a census of that store and from Hermes's notice code (which also writes watch-pattern
+# events, a failed task in a background fan-out and cron deliveries; none of those had turned up in the store).
+# Anchored at the start, as upstream's own memory-provider filter is: a person talking about one of these mid-message
+# is still the user.
 _MACHINE_TURN = re.compile(
     r"\s*(?:"
-    r"\[IMPORTANT: (?:Background process |\d+ background (?:process(?:es| results)|subagent delegations?) )"
-    r"|\[ASYNC (?:DELEGATION )?(?:BATCH )?COMPLETE"
+    r"\[IMPORTANT: (?:Background process |\d+ background (?:process(?:es| results)|subagent delegations?) "
+    r"|Watch[ -]pattern)"
+    r"|\[ASYNC (?:DELEGATION\b|(?:BATCH )?COMPLETE)"
     r"|\[kanban\] Task "
     r"|\[Background process "
     r"|\[Continuing toward (?:your standing goal|this kanban task)"
     r"|\[The work looks complete, but the task is still open\]"
     r'|\[Cronjob "'
+    r"|Cronjob Response: "
     r"|\[The user sent an image but I couldn't quite see it"
     r"|\[CONTEXT (?:COMPACTION|SUMMARY)"
     r"|\[PRIOR CONTEXT"
