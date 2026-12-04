@@ -115,6 +115,25 @@ _LABEL = re.compile(r"^\[[^\]\n]{1,80}\][ \t]*")
 MACHINE_PLATFORMS = frozenset({"cron", "kanban"})
 _DISPATCH = re.compile(r"work kanban task t_[0-9a-f]+")
 
+
+def facts_skip_platforms(env: Mapping[str, str] | None = None) -> frozenset[str]:
+    """Platforms whose turns are another program's prompts (SEVERIAN_FACTS_SKIP_PLATFORMS, comma-separated).
+
+    Added to ``MACHINE_PLATFORMS`` by ``machine_platforms``. The default adds none, so nobody's turns are left out until
+    the operator says so: a person can talk through any platform. A program that sends its own prompts through a gateway
+    leaves nothing in the turn to tell it from a person except the platform Hermes recorded (a copy of the live store,
+    2026-12-03: every one of the 144 turns that came through the API server was such a prompt, all written in one
+    run, and 247 stored facts cite them). Names are matched exactly, as Hermes writes them.
+    """
+    values = os.environ if env is None else env
+    return frozenset(p.strip() for p in values.get("SEVERIAN_FACTS_SKIP_PLATFORMS", "").split(",") if p.strip())
+
+
+def machine_platforms(env: Mapping[str, str] | None = None) -> frozenset[str]:
+    """The platforms whose turns are programs: ``MACHINE_PLATFORMS`` and what ``SEVERIAN_FACTS_SKIP_PLATFORMS`` adds."""
+    extra = facts_skip_platforms(env)
+    return MACHINE_PLATFORMS | extra if extra else MACHINE_PLATFORMS
+
 # Hermes also writes to itself in the user's seat. In a copy of the live store (2026-12-03) that was 1,703 of the 5,675
 # turns the extractor would be given (30% of its input) and 220 of the 3,796 stored user facts, such as "The user ran a
 # background process": background-process and delegation notices, kanban board updates, goal and judge nudges, scheduler
@@ -185,10 +204,11 @@ def user_text(content: str, source: Mapping[str, Any]) -> str | None:
     ``X`` when there is no reply yet (``source`` then carries the turn number). A caller that saves
     a bare assistant message marks it with ``source["speaker"] = "assistant"``. Anything else
     (delegated tasks, notes) is not a conversation turn and is skipped, and so is a turn whose
-    "user" is a program (``MACHINE_PLATFORMS``, the kanban board's dispatch line, or one of Hermes's own
-    notices: ``_MACHINE_TURN``, ``_NOTIFICATION_END``). The message a person replied to is not theirs either.
+    "user" is a program (``machine_platforms``: ``MACHINE_PLATFORMS`` and any platform the operator named in
+    ``SEVERIAN_FACTS_SKIP_PLATFORMS``, the kanban board's dispatch line, or one of Hermes's own notices:
+    ``_MACHINE_TURN``, ``_NOTIFICATION_END``). The message a person replied to is not theirs either.
     """
-    if source.get("platform") in MACHINE_PLATFORMS:
+    if source.get("platform") in machine_platforms():
         return None
     body = _LABEL.sub("", content, count=1).strip()
     if body.startswith("user:"):

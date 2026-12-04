@@ -25,7 +25,10 @@ import pytest
 from sqlalchemy import event, select, update
 from typer.testing import CliRunner
 
+from severian.application import userfacts as facts_module
+from severian.application.dreamreplay import ReplayCheckService
 from severian.application.eventtime import extract_event_span, message_time
+from severian.application.markers import MARKER_KINDS
 from severian.application.userfacts import (
     FACTS_JOB,
     JSON_ONLY,
@@ -43,7 +46,7 @@ from severian.application.userfacts import (
 from severian.application.worker import FACTS_MAX_ATTEMPTS, FACTS_RETRY_BASE_S, DerivationWorker, WorkerSummary
 from severian.cli.app import cli
 from severian.composition import ServiceBundle, build_bundle
-from severian.domain.models import Job, Memory, Scope
+from severian.domain.models import Job, Memory, Observation, Scope
 from severian.infrastructure.sqlite import records
 
 SCOPE = Scope(tenant_id="kensei", profile_id="sahil", collection_id="profile", agent_id="kensei", session_id="shared")
@@ -216,6 +219,39 @@ def test_only_what_the_person_typed_survives_the_gateways_channel_context(conten
 def test_profiles_can_be_left_out_of_fact_extraction():
     assert facts_skip_profiles({}) == frozenset()
     assert facts_skip_profiles({"SEVERIAN_FACTS_SKIP_PROFILES": " custom, eval-bench ,"}) == {"custom", "eval-bench"}
+
+
+# Another program's prompts can reach the store as turns, and the only thing in a turn that says so is the platform
+# Hermes recorded. In a copy of the live store (2026-12-03) all 144 turns that came through the API server were such
+# prompts, written in one run, and 247 stored facts cite them. A person can talk through the API server too, so the
+# default names no platform beyond the built-in ones, and SEVERIAN_FACTS_SKIP_PLATFORMS names the ones that are
+# programs.
+PROGRAM_PROMPT = "Rewrite the caption below in at most five words"
+API_TURN = f"user: {PROGRAM_PROMPT}\nassistant: Done."
+
+
+def test_the_platforms_that_are_programs_come_from_one_setting_and_the_default_adds_none():
+    assert facts_module.facts_skip_platforms({}) == frozenset()
+    named = {"SEVERIAN_FACTS_SKIP_PLATFORMS": " api_server, ,batch,"}
+    assert facts_module.facts_skip_platforms(named) == {"api_server", "batch"}
+    one = {"SEVERIAN_FACTS_SKIP_PLATFORMS": "api_server"}
+    assert facts_module.machine_platforms(one) == {"cron", "kanban", "api_server"}  # added to the built-in ones
+    assert facts_module.machine_platforms({}) == facts_module.MACHINE_PLATFORMS == {"cron", "kanban"}
+
+
+def test_by_default_a_turn_from_the_api_server_is_still_the_user_speaking(monkeypatch):
+    monkeypatch.delenv("SEVERIAN_FACTS_SKIP_PLATFORMS", raising=False)
+    assert user_text(API_TURN, {"platform": "api_server", "message_count": 2}) == PROGRAM_PROMPT
+
+
+def test_a_listed_platform_is_a_program_and_only_that_platform_is(monkeypatch):
+    monkeypatch.setenv("SEVERIAN_FACTS_SKIP_PLATFORMS", "api_server")
+    assert user_text(API_TURN, {"platform": "api_server", "message_count": 2}) is None
+    assert user_text(f"{LABEL} {PROGRAM_PROMPT}", {"platform": "api_server", "turn": 3}) is None  # no reply yet
+    for other in ("cli", "discord", "telegram"):
+        assert user_text(API_TURN, {"platform": other}) == PROGRAM_PROMPT  # the same words from a person
+    assert user_text(API_TURN, {}) == PROGRAM_PROMPT  # no platform recorded: nothing to go by
+    assert user_text(API_TURN, {"platform": "cron"}) is None  # the built-in programs stay programs
 
 
 def test_clean_facts_accepts_both_reply_shapes_dedupes_and_caps():
@@ -1138,6 +1174,53 @@ def test_a_skipped_profile_never_reaches_the_model(tmp_path, monkeypatch):
     assert extract(bundle).processed == 2
     assert fake.calls == [["I moved to York"]]  # only the real profile's turn was sent
     assert facts(bundle, bench) == [] and len(facts(bundle)) == 1
+    bundle.close()
+
+
+def test_a_turn_from_a_listed_platform_never_reaches_the_model_and_the_turn_beside_it_does(tmp_path, monkeypatch):
+    monkeypatch.setenv("SEVERIAN_FACTS_SKIP_PLATFORMS", "api_server")
+    fake = FakeExtractor(lambda text: ["The user lives in York."])
+    bundle = make_bundle(tmp_path, monkeypatch, on=True, extractor=fake)
+    for session, platform, said in (("api1", "api_server", PROGRAM_PROMPT), ("cli1", "cli", "I moved to York")):
+        bundle.service.ingest_observation(
+            SCOPE,
+            content=f"{LABEL} user: {said}\nassistant: ok",
+            source={"session_id": session, "turn": 1, "platform": platform, "timestamp": "2023-05-20T10:00:00+00:00"},
+        )
+    drain(bundle)
+    assert extract(bundle).processed == 2  # both jobs finish: the program's turn leaves nothing for the model
+    assert fake.calls == [["I moved to York"]]  # only the person's turn was sent
+    assert len(facts(bundle)) == 1
+    bundle.close()
+
+
+def test_the_replay_dry_run_flags_a_fact_whose_only_source_is_a_listed_platforms_turn(tmp_path, monkeypatch):
+    """The existing dry run is how a clean-up is counted before anyone decides on it: it asks the same question."""
+    monkeypatch.delenv("SEVERIAN_FACTS_SKIP_PLATFORMS", raising=False)
+    bundle = make_bundle(tmp_path, monkeypatch, on=False)
+    content = "user: My daughter Ada turned 9 in March\nassistant: Noted."
+    source = {"turn": 1, "platform": "api_server", "timestamp": "2026-03-01T09:00:00+00:00", "uri": "t://replay-1"}
+    observation = Observation(scope=SCOPE, content=content, raw_content=content, source=source)
+    turn = bundle.repository.add_observation(observation)
+    fact = bundle.repository.add_memory(
+        Memory(
+            scope=SCOPE,
+            kind="user_fact",
+            content="The user's daughter Ada turned 9 in March.",
+            source_observation_ids=[turn.id],
+            model_id="test",
+            prompt_version="p1",
+            confidence=0.9,
+        )
+    )
+
+    def flagged() -> set[str]:
+        report = ReplayCheckService(bundle.repository).check(SCOPE, exclude_kinds=MARKER_KINDS, dry_run=True)
+        return {finding.memory_id for finding in report.findings}
+
+    assert fact.id not in flagged()  # by default the turn is the user's words and the fact is supported
+    monkeypatch.setenv("SEVERIAN_FACTS_SKIP_PLATFORMS", "api_server")
+    assert fact.id in flagged()  # listed: the turn was a program's, so nothing the user said supports the fact
     bundle.close()
 
 

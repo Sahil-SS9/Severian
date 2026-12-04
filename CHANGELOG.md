@@ -22,6 +22,16 @@ variables; see the Configuration table in the [README](README.md).
   builds predate the marker kind. The worker tick queues it by default. On a copy of the live main scope it checked 29,924 memories in about 10 seconds
   (under 0.5 GB) and found nothing to report. Dates the store adds when saving are ignored in the comparison
   (`datestamps.undated`); without that, 12 correctly dated facts were reported as unsupported.
+- **Another program's prompts can be left out of the facts (`SEVERIAN_FACTS_SKIP_PLATFORMS`).** A program that sends
+  its own prompts through Hermes (its API server, for example) leaves nothing in the saved turn to tell it from a person
+  except the platform Hermes recorded, so its prompts were read as the user's words. In a copy of the live store taken on
+  2026-12-03 every one of the 144 turns that came through the API server was such a prompt, all written in one run on
+  2026-10-23, and 247 stored facts cite them. The new setting is a comma-separated list of platform names added to the
+  built-in `cron` and `kanban` (for example `api_server`): their turns are never sent to the model. The default names
+  none, so a person who talks through the API server, or any other platform, is never left out unless the operator says
+  so, and nothing changes until it is set. The replay check and the quote under a fact use the same list, so
+  `dream --mode replay` (a dry run unless `--confirm` is added) reports the facts whose only source is such a turn;
+  it changes none of them, and removing them stays a separate step. Names are matched exactly as Hermes writes them.
 
 ### Fixed
 - **A fact call the model cannot answer gets one last try with its thinking off (`SEVERIAN_FACTS_THINKING`).** On the
