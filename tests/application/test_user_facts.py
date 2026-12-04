@@ -209,7 +209,7 @@ TYPED = "\n\n[New message]\n"
     ],
 )
 def test_only_what_the_person_typed_survives_the_gateways_channel_context(content, expected):
-    """Store copy of 2026-12-03: the person's 14 to 650 characters came after 1 to 11 KB of bots' messages."""
+    """Store copy of 2026-12-03: the person's 14 to 650 characters came after 0.8 to 10 KB of bots' messages."""
     assert user_text(content, {"turn": 5}) == expected
 
 
@@ -493,7 +493,7 @@ def picky(seen: list, refuses, body: bytes, *, status: int = 400, reply: str = '
 NAMES_THINKING = b'{"error": {"message": "Unrecognized request argument supplied: chat_template_kwargs"}}'
 NAMES_NOTHING = b'{"error": "bad request"}'
 
-# A thinking model spends ``max_tokens`` on hidden reasoning first (measured 2026-12-03 on the live model: 13 of the 38
+# A thinking model spends ``max_tokens`` on hidden reasoning first (measured 2026-12-03 on the live model: 13 of the 37
 # fact jobs that had failed for good were an empty answer beside a full reasoning field). Switching that off changes
 # what the model finds, though: on 50 ordinary turns it returned about 3 facts a turn with thinking off against about 1
 # with it on (1.08 a turn is what the store holds). So the switch rescues a failing call; it is not for every call.

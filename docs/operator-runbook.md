@@ -383,8 +383,8 @@ Severian is designed **local-first**. The current posture:
 
 - **A fact call the model cannot answer gets one last try with thinking off (unreleased).** A thinking model's
   reasoning counts against the reply's token budget, so a long message could spend all of it and return no facts: an
-  empty answer beside a full `reasoning_content`, which the job recorded as `reply cut off at max_tokens` (13 of the 38
-  jobs that had failed for good by 2026-12-03). A reply cut off by thinking can also come back as prose once the retry
+  empty answer beside a full `reasoning_content`, which the job recorded as `reply cut off at max_tokens` (13 of the 37
+  fact jobs that had failed for good by 2026-12-03). A reply cut off by thinking can also come back as prose once the retry
   gives it room. Now a message that is about to be given up (after the retry, and after any split has left it alone)
   gets one more call with `chat_template_kwargs: {"enable_thinking": false}` and the JSON-only reminder (a model that
   is not thinking answers in prose unless told to reply in JSON); every other call is made as before, so

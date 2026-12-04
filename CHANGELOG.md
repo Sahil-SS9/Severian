@@ -26,7 +26,7 @@ variables; see the Configuration table in the [README](README.md).
 ### Fixed
 - **A fact call the model cannot answer gets one last try with its thinking off (`SEVERIAN_FACTS_THINKING`).** On the
   live model the hidden reasoning counts against the reply's token budget, so a long message could spend all of it and
-  come back with an empty answer (13 of the 38 fact jobs that had failed for good by 2026-12-03), and a reply cut off by
+  come back with an empty answer (13 of the 37 fact jobs that had failed for good by 2026-12-03), and a reply cut off by
   thinking can come back as prose once the retry gives it room. A message that is about to be given up (after the retry,
   and after any split has left it alone) now gets one more call with `chat_template_kwargs: {"enable_thinking": false}`
   and the JSON-only reminder (a model that is not thinking answers in prose unless told to reply in JSON).
@@ -50,8 +50,8 @@ variables; see the Configuration table in the [README](README.md).
   opening, so a new kind of notice is caught without a code change (in that copy the opener list already caught all
   1,492 such turns). The opener match is anchored at the start of the turn: a person talking about a notice
   mid-message is still the user.
-- **Channel context in front of a reply is cut off.** A Discord reply arrives as the quoted message, 1 to 11 KB of other
-  people's and bots' messages, `[New message]`, and then what the person typed (14 to 650 characters in the 13 turns
+- **Channel context in front of a reply is cut off.** A Discord reply arrives as the quoted message, 0.8 to 10 KB of
+  other people's and bots' messages, `[New message]`, and then what the person typed (14 to 650 characters; 13 turns
   found). The fact pass reads a turn's first 2,000 characters, so for the 9 Discord replies, all longer than that, it
   saw only the bots' text and stored it as the user's. `user_text` now returns only what follows `[New message]`; a
   context block with no marker is skipped.
