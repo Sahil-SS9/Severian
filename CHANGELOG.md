@@ -3,7 +3,7 @@
 All notable changes to Severian. Dates are release dates (YYYY-MM-DD). Behaviour switches named here are environment
 variables; see the Configuration table in the [README](README.md).
 
-## [Unreleased]
+## [0.6.6] - 2026-12-04
 
 ### Added
 - **The assistant's lines rank below the user's (`SEVERIAN_ASSISTANT_WEIGHTS`, W-20).** With S1 message units on, an
