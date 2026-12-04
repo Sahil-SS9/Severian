@@ -57,6 +57,8 @@ variables; see the Configuration table in the [README](README.md).
   server is away (502, 503, 504, a refused connection or a timeout) also ends the pass. Pinned by
   `test_a_server_fault_during_the_rescue_is_a_server_fault_and_not_a_refusal` (the call) and
   `test_a_server_fault_on_the_last_try_requeues_a_message_that_failed_on_a_reply_problem` (through the worker).
+  A message that is lost now logs three warnings instead of two, because the last try is one more call; each quotes the
+  start of the model's reply (up to 300 characters), as the first two did.
 - **Hermes's own messages are no longer read as the user's words.** Hermes writes to itself in the user's seat:
   background-process and delegation notices, kanban board updates, goal and judge nudges, heartbeats, and the gateway's
   "could not see the image" line. In a copy of the live store taken on 2026-12-03 these were 1,703 of the 5,675 turns

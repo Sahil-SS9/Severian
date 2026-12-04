@@ -402,6 +402,9 @@ Severian is designed **local-first**. The current posture:
   or a timeout) also ends the pass. The tests that pin this are
   `test_a_server_fault_during_the_rescue_is_a_server_fault_and_not_a_refusal` and
   `test_a_server_fault_on_the_last_try_requeues_a_message_that_failed_on_a_reply_problem`.
+  A message that is lost now logs three warnings instead of two (the last try is one more call), each quoting the
+  start of the model's reply (up to 300 characters), so a log search or an alert that counts the fact-failure warnings
+  per lost message will now see three.
 
 - **Hermes's own messages are not the user's words (unreleased).** `user_text` now returns `None` for background-process
   and delegation notices, kanban updates, goal and judge nudges, heartbeats, scheduler output and any turn ending in the
