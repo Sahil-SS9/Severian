@@ -555,8 +555,9 @@ class FactExtractor:
         model that is not thinking answers in prose, or a line per fact, unless it is told to reply in JSON (2026-12-04,
         thinking off and twice the room, on real inputs that had lost a rescue, in three runs: without the reminder 0 of
         10, 5 of 15 and 5 of 15 calls were usable, with it 10 of 10, 15 of 15 and 15 of 15). If this call fails too the
-        failure says so (``even with thinking off``). If the endpoint refuses the field, ``because`` stays the reason:
-        thinking was never off, so there is nothing to report about it.
+        failure says so (``even with thinking off``). If the endpoint answers 400/422, ``because`` stays the reason:
+        either it refused the field (thinking was never off) or it refused something else about this request, and in
+        neither case is there anything to report about thinking.
         """
         _log.info("fact reply failed (%s); asking once more with thinking off", because.reason)
         try:
@@ -636,9 +637,13 @@ class FactExtractor:
         is too long, switches nothing off). A server fault is never read as a refusal. Every pass drops at
         least one field, so this ends.
 
-        ``rescue`` adds the thinking-off field to this request alone, and is the exception to the above: it repeats
-        a request the endpoint already answered, so a refusal is the field's doing. It is remembered and raised,
-        not retried, because the plain request would only fail again.
+        ``rescue`` adds the thinking-off field to this request alone. It does not repeat a request the endpoint
+        already answered: it also asks for twice the room and carries the JSON-only reminder, and the retry before it
+        had room 1 after a prose reply, or no reminder after a cut-off. So a 400/422 on it is the field's doing only
+        when it names the field, and then it is remembered as above. Any other 400/422 (a prompt too long for the
+        context, an empty body) fails this one message with its original reason: nothing is remembered and no notice is
+        logged, so the next message makes its own last try. Either way the error is raised, not retried without the
+        field, because the plain request would only fail again.
         """
         extras = dict(self._extras)
         if rescue:
@@ -650,11 +655,12 @@ class FactExtractor:
             except FactCallError as error:
                 if error.status not in REFUSED_STATUSES or not extras:
                     raise
-                if rescue:
-                    self._refuse({_THINKING_FIELD})
-                    raise
                 said = error.reply.casefold()
                 named = {name for name in extras if any(alias in said for alias in _REFUSAL_NAMES[name])}
+                if rescue:
+                    if named:
+                        self._refuse(named)
+                    raise
                 if named:
                     self._refuse(named)
                     extras = {name: value for name, value in extras.items() if name not in named}

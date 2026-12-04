@@ -35,9 +35,12 @@ variables; see the Configuration table in the [README](README.md).
   the server had cached from the call before, so the same job can pass on a later run. `SEVERIAN_FACTS_THINKING=off`
   turns thinking off for every call; it is not the default because on 50 ordinary turns it found about 3 facts a turn
   against about 1 with thinking on (two runs of the same turns: 3.4 and 3.2 against 0.9 and 1.4; the store holds 1.08
-  for them), so it would change what is stored. `=on` never turns it off. An endpoint that refuses the field (HTTP
-  400/422) is not asked again with it; a refusal that names no field is retried without the optional fields and
-  remembered only if that works, and a server fault is never read as a refusal or rescued.
+  for them), so it would change what is stored. `=on` never turns it off. An endpoint that refuses the field by name (an HTTP
+  400/422 whose body names `chat_template_kwargs` or `enable_thinking`) is not asked again with it. On the last try
+  only such a refusal counts: any other 400/422 there (a prompt too long for the context, an empty body) fails that
+  one message with its original reason, remembers nothing and logs no notice, so the next message makes its own
+  last try. With `=off`, a refusal that names no field is retried without the optional fields and remembered only
+  if that works. A server fault is never read as a refusal or rescued.
 - **Hermes's own messages are no longer read as the user's words.** Hermes writes to itself in the user's seat:
   background-process and delegation notices, kanban board updates, goal and judge nudges, heartbeats, and the gateway's
   "could not see the image" line. In a copy of the live store taken on 2026-12-03 these were 1,703 of the 5,675 turns

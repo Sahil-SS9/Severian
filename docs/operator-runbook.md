@@ -392,9 +392,10 @@ Severian is designed **local-first**. The current posture:
   manage it that time either. It is a last try, not a guarantee (the model's answer to it can depend on what the server
   had cached from the call before), so the same job can pass on a later run: requeue it to try again.
   `SEVERIAN_FACTS_THINKING=off` turns thinking off for every call (about 3 facts a turn against about 1 on 50 ordinary
-  turns, so it changes what is stored: an opt-in); `=on` never turns it off. An endpoint that answers 400/422 to the
-  field is not sent it again; the worker log says so once, naming the switch that stops the notice. A server fault is
-  never rescued: thinking has nothing to do with it.
+  turns, so it changes what is stored: an opt-in); `=on` never turns it off. An endpoint whose 400/422 names the
+  field is not sent it again; the worker log says so once, naming the switch that stops the notice. Any other 400/422
+  on the last try (a prompt too long for the model's context, an empty body) fails that message only and is not
+  remembered, so the next message tries again. A server fault is never rescued: thinking has nothing to do with it.
 
 - **Hermes's own messages are not the user's words (unreleased).** `user_text` now returns `None` for background-process
   and delegation notices, kanban updates, goal and judge nudges, heartbeats, scheduler output and any turn ending in the

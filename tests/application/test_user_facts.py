@@ -660,32 +660,62 @@ def test_an_unknown_thinking_word_falls_back_to_the_rescue_and_says_so(caplog):
     assert "SEVERIAN_FACTS_THINKING" in caplog.text and "sometimes" in caplog.text
 
 
-def cut_off_and_picky(seen: list, body: bytes):
+def cut_off_and_picky(seen: list, body: bytes, status: int = 400):
     """An endpoint whose every plain request is cut off and which refuses the thinking field."""
 
     def opener(request, timeout):
         sent = json.loads(request.data)
         seen.append(sent)
         if "chat_template_kwargs" in sent:
-            raise HTTPError("http://127.0.0.1:8091", 400, "Bad Request", hdrs=None, fp=io.BytesIO(body))  # type: ignore[arg-type]
+            raise HTTPError("http://127.0.0.1:8091", status, "Bad Request", hdrs=None, fp=io.BytesIO(body))  # type: ignore[arg-type]
         return _Reply({"choices": [{"message": {"content": CUT_OFF_LIST[0]}, "finish_reason": "length"}]})
 
     return opener
 
 
-@pytest.mark.parametrize("body", [NAMES_THINKING, NAMES_NOTHING], ids=["names the field", "names nothing"])
-def test_an_endpoint_that_refuses_the_rescue_is_remembered_and_the_cut_off_stays_the_reason(body):
-    """The refused request differs from the one just cut off only by the field, so the field is what it refused."""
+NAMES_THE_SETTING = b'{"error": {"message": "unknown parameter: enable_thinking"}}'
+CONTEXT_FULL = b'{"error": {"message": "the request exceeds the available context size"}}'
+
+
+@pytest.mark.parametrize("body", [NAMES_THINKING, NAMES_THE_SETTING], ids=["names the field", "names the setting"])
+def test_an_endpoint_that_refuses_the_rescue_by_name_is_remembered_and_the_cut_off_stays_the_reason(body, caplog):
+    """Only a refusal that names the field is the field's doing: it is remembered, noticed once, never sent again."""
     seen: list = []
     extractor = FactExtractor(opener=cut_off_and_picky(seen, body), sleep=no_pause)
-    got = extractor.extract(["I moved to York"])
+    with caplog.at_level(logging.WARNING, logger="severian.application.userfacts"):
+        got = extractor.extract(["I moved to York"])
     assert thinking_sent(seen) == [False, False, True]  # no plain fourth request repeating the one just cut off
     # the reason is the cut-off: not the refusal, and not "even with thinking off", which was never tried
     assert got.failed[1].startswith("reply cut off at max_tokens (reply: ")
     assert extractor.rejected_extras == ["chat_template_kwargs"]
+    assert caplog.text.count("does not take") == 1
     seen.clear()
     extractor.extract(["I like tea"])
     assert thinking_sent(seen) == [False, False]  # remembered: the same endpoint is not asked again
+    assert caplog.text.count("does not take") == 1  # and not noticed again
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [(400, CONTEXT_FULL), (400, NAMES_NOTHING), (422, b"")],
+    ids=["context size", "names nothing", "empty 422"],
+)
+def test_a_refusal_of_the_last_try_that_does_not_name_the_field_fails_that_message_only(status, body, caplog):
+    """The last try differs from the call before it by more than the field (twice the room, the JSON-only reminder), so
+    a 400/422 that does not name the field says nothing about it: nothing is remembered, nothing is noticed, and the
+    next message makes its own last try."""
+    seen: list = []
+    extractor = FactExtractor(opener=cut_off_and_picky(seen, body, status), sleep=no_pause)
+    with caplog.at_level(logging.WARNING, logger="severian.application.userfacts"):
+        got = extractor.extract(["I moved to York"])
+    assert thinking_sent(seen) == [False, False, True]
+    assert got.failed[1].startswith("reply cut off at max_tokens (reply: ") and got.retryable == frozenset()
+    assert extractor.rejected_extras == []
+    assert "does not take" not in caplog.text  # that notice is for a refusal of the field, not of this request
+    seen.clear()
+    extractor.extract(["I like tea"])
+    assert thinking_sent(seen) == [False, False, True]  # the next lone message makes its own last try
+    assert extractor.rejected_extras == []
 
 
 def test_a_server_fault_during_the_rescue_is_a_server_fault_and_not_a_refusal():
