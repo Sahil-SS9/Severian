@@ -149,6 +149,44 @@ def test_consolidation_is_idempotent_on_rerun() -> None:
         assert len(consolidated_kinds) == 1
 
 
+def test_the_survivor_of_a_merge_carries_the_merged_copies_sources() -> None:
+    """The older copy is replaced, so the survivor must answer for what it was made from (0.6.7).
+
+    "As of" searches and the rule that judges a fact by its sources both read the survivor's own
+    sources; before this, only the summary marker held the older copy's.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        repo, *_ = _bundle(tmp)
+        scope = _scope()
+        older = _add_memory(repo, scope, "the search index uses sqlite fts5", created_delta=timedelta(days=10))
+        newer = _add_memory(repo, scope, "the search index uses sqlite fts5", created_delta=timedelta(days=1))
+        ConsolidationService(repo).consolidate(scope)
+
+        survivor = repo.get_memory(scope, newer.id)
+        assert survivor.source_observation_ids == [*newer.source_observation_ids, *older.source_observation_ids]
+        # A second pass changes nothing: no source is added twice.
+        ConsolidationService(repo).consolidate(scope)
+        assert repo.get_memory(scope, newer.id).source_observation_ids == survivor.source_observation_ids
+
+
+def test_a_store_with_a_merged_survivor_still_round_trips_through_a_snapshot() -> None:
+    """The snapshot rebuilds every memory's identity key from its stored sources and rejects a mismatch."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo, *_ = _bundle(tmp)
+        scope = _scope()
+        _add_memory(repo, scope, "the search index uses sqlite fts5", created_delta=timedelta(days=10))
+        newer = _add_memory(repo, scope, "the search index uses sqlite fts5", created_delta=timedelta(days=1))
+        ConsolidationService(repo).consolidate(scope)
+        assert len(repo.get_memory(scope, newer.id).source_observation_ids) == 2
+
+        copy = SQLiteRepository(path=Path(tmp) / "copy.db")
+        copy.initialize()
+        copy.import_json(repo.export_json())
+        assert copy.get_memory(scope, newer.id).source_observation_ids == (
+            repo.get_memory(scope, newer.id).source_observation_ids
+        )
+
+
 def test_consolidation_flags_contradictions_without_mutation() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         repo, *_ = _bundle(tmp)

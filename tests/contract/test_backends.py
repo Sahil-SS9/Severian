@@ -401,6 +401,30 @@ class _FakeRepository:
         # erased and already superseded are indistinguishable to the caller.
         raise ConflictError("memory is not an active memory in this scope")
 
+    def add_memory_sources(self, scope: Scope, memory_id: str, source_ids: Sequence[str]) -> Memory:
+        wanted = list(dict.fromkeys(source_ids))
+        scope_values = tuple(scope.model_dump().values())
+        for source_id in wanted:
+            if self._key(scope, source_id) not in self._observations:
+                if any(key[0] == source_id for key in self._observations):
+                    raise ConflictError("source observation scope does not match memory scope")
+                raise NotFoundError("observation not found")
+        for key in list(self._memories):
+            _rid, *s = key
+            if tuple(s) != scope_values:
+                continue
+            memory = self._memories[key]
+            if memory.id == memory_id:
+                if memory.superseded_by_id is not None:
+                    raise ConflictError("memory is not an active memory in this scope")
+                added = [source for source in wanted if source not in memory.source_observation_ids]
+                updated = memory.model_copy(
+                    update={"source_observation_ids": [*memory.source_observation_ids, *added]}
+                )
+                self._memories[key] = updated
+                return updated
+        raise ConflictError("memory is not an active memory in this scope")
+
     def add_entity(self, scope: Scope, kind: str, name: str) -> Entity:
         return Entity(scope=scope, kind=kind, name=name)
 

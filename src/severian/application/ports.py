@@ -302,6 +302,21 @@ class ScopedCanonicalPort(Protocol):
         source of truth and could reveal that a foreign-scope row exists.
         """
         ...
+    def add_memory_sources(self, scope: Scope, memory_id: str, source_ids: Sequence[str]) -> Memory:
+        """Add observations to one active memory's sources; return the memory as stored.
+
+        Used when a dream merge folds a duplicate into its surviving head, so the survivor answers
+        for everything the duplicate was made from. New ids are appended in the order given; an id
+        the memory already has is not added twice, and when nothing is new nothing is written.
+
+        Every id must be an observation in the memory's own scope (``NotFoundError`` for one that
+        does not exist, ``ConflictError`` for one in another scope). The memory's stored identity key
+        moves with its sources, so a snapshot of the store still verifies. Like ``supersede_memory``
+        it is ONE conditional update of the current stored copy, so a concurrent close is never lost,
+        and anything that is not an active memory in this scope raises the same ``ConflictError``. It
+        writes one audit row (``memory.sources_added``) and no outbox event: no index reads sources.
+        """
+        ...
     def revise_memory(
         self,
         scope: Scope,

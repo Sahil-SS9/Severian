@@ -879,6 +879,97 @@ def test_supersede_memory_does_not_lose_a_concurrent_close(backend, tmp_path) ->
     _audit_round_trip(backend, scope, tmp_path, "race")
 
 
+# --- 0.6.7: a merge's survivor takes on the merged copy's sources ------------------------
+#
+# ``add_memory_sources`` is audit-only like the other M2 writes (no outbox event: no index reads
+# sources). It must also move the stored identity key, because a snapshot import rebuilds that key
+# from the payload and rejects a memory whose sources no longer match it.
+
+
+def test_add_memory_sources_extends_in_order_audits_once_and_round_trips(backend, tmp_path) -> None:
+    scope = _unique_scope()
+    keeper = _memory_for(backend, scope, "The user prefers tea.")
+    other = _memory_for(backend, scope, "The user prefers coffee.")
+    before = _outbox_ids(backend)
+
+    updated = backend.add_memory_sources(scope, keeper.id, list(other.source_observation_ids))
+
+    want = [*keeper.source_observation_ids, *other.source_observation_ids]
+    assert updated.source_observation_ids == want
+    assert backend.get_memory(scope, keeper.id).source_observation_ids == want
+    rows = _audit_rows(backend, scope, "memory.sources_added")
+    assert [row.target_id for row in rows] == [keeper.id]
+    assert rows[0].metadata["added"] == list(other.source_observation_ids)
+    assert _outbox_ids(backend) == before
+    _audit_round_trip(backend, scope, tmp_path, "sources")
+
+
+def test_add_memory_sources_adds_nothing_twice(backend) -> None:
+    scope = _unique_scope()
+    keeper = _memory_for(backend, scope, "The user prefers tea.")
+    other = _memory_for(backend, scope, "The user prefers coffee.")
+    backend.add_memory_sources(scope, keeper.id, list(other.source_observation_ids))
+
+    again = backend.add_memory_sources(
+        scope, keeper.id, [*other.source_observation_ids, *keeper.source_observation_ids]
+    )
+
+    assert again.source_observation_ids == [*keeper.source_observation_ids, *other.source_observation_ids]
+    assert len(_audit_rows(backend, scope, "memory.sources_added")) == 1
+
+
+def test_add_memory_sources_refuses_what_is_not_an_active_memory_or_a_same_scope_source(backend) -> None:
+    scope = _unique_scope()
+    keeper = _memory_for(backend, scope, "The user prefers tea.")
+    loser = _memory_for(backend, scope, "The user prefers coffee.")
+    backend.supersede_memory(scope, loser.id, keeper.id)
+    elsewhere = _unique_scope()
+    backend.create_collection(Collection(id=elsewhere.collection_id, tenant_id=elsewhere.tenant_id, name="Other"))
+    foreign = backend.add_observation(Observation(scope=elsewhere, content="a message from another scope"))
+
+    with pytest.raises(ConflictError):
+        backend.add_memory_sources(scope, loser.id, list(keeper.source_observation_ids))  # superseded
+    with pytest.raises(ConflictError):
+        backend.add_memory_sources(elsewhere, keeper.id, list(loser.source_observation_ids))  # foreign scope
+    with pytest.raises(ConflictError):  # absent: the same outcome as a foreign-scope memory
+        backend.add_memory_sources(scope, "no-such-memory", list(loser.source_observation_ids))
+    with pytest.raises(ConflictError):
+        backend.add_memory_sources(scope, keeper.id, [foreign.id])  # a source from another scope
+    with pytest.raises(NotFoundError):
+        backend.add_memory_sources(scope, keeper.id, ["no-such-observation"])  # a source that does not exist
+
+    assert backend.get_memory(scope, keeper.id).source_observation_ids == keeper.source_observation_ids
+    assert _audit_rows(backend, scope, "memory.sources_added") == []
+
+
+def test_add_memory_sources_does_not_lose_a_concurrent_close(backend, tmp_path) -> None:
+    """MG-4 lost update, for the new write: a close landing between its read and its UPDATE survives."""
+    scope = _unique_scope()
+    keeper = _memory_for(backend, scope, "The user prefers tea.")
+    other = _memory_for(backend, scope, "The user prefers coffee.")
+    closer = _sibling_handle(backend)
+    interleaved: list[str] = []
+
+    def close_first(_connection, _cursor, statement, _parameters, _context, _many):
+        if interleaved or not statement.lstrip().upper().startswith("UPDATE RECORDS"):
+            return
+        interleaved.append(statement.split()[0])
+        closer.close_memory(scope, keeper.id, valid_until=_M2_CLOSED_AT, replaced_by_id=other.id)
+
+    event.listen(backend.engine, "before_cursor_execute", close_first)
+    try:
+        backend.add_memory_sources(scope, keeper.id, list(other.source_observation_ids))
+    finally:
+        event.remove(backend.engine, "before_cursor_execute", close_first)
+        closer.close()
+
+    assert interleaved, "the concurrent close must interleave inside add_memory_sources"
+    stored = backend.get_memory(scope, keeper.id)
+    assert stored.source_observation_ids == [*keeper.source_observation_ids, *other.source_observation_ids]
+    assert stored.valid_until == _M2_CLOSED_AT  # the close was not lost
+    _audit_round_trip(backend, scope, tmp_path, "sources-race")
+
+
 def test_supersede_memories_for_source_writes_one_row_per_memory(backend, tmp_path) -> None:
     scope = _unique_scope()
     observation = backend.add_observation(Observation(scope=scope, content="two facts, one source"))

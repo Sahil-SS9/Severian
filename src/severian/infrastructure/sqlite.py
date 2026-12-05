@@ -91,6 +91,9 @@ Index(
     sqlite_where=records.c.identity_key.is_not(None),
 )
 
+# How often add_memory_sources re-reads and retries when the memory's sources moved under it.
+_SOURCE_WRITE_ATTEMPTS = 3
+
 
 class SQLiteRepository(TaskNoteStore):
     _records = records
@@ -1931,6 +1934,94 @@ class SQLiteRepository(TaskNoteStore):
             # foreign-scope row.
             raise ConflictError("memory is not an active memory in this scope")
         return self.get_memory(scope, memory_id)
+
+    def add_memory_sources(self, scope: Scope, memory_id: str, source_ids: Sequence[str]) -> Memory:
+        """Add observations to one active memory's sources; return the memory as stored.
+
+        Used by the dreaming pass when a duplicate is folded into its surviving head, so the survivor
+        answers for everything the duplicate was made from. New ids are appended in the order given;
+        an id already present is not added twice, and when nothing is new nothing is written.
+
+        ONE conditional UPDATE of the CURRENT payload, guarded on active state, full scope and the
+        sources that were read (MG-4/DATA-07): a concurrent close or erase is never lost to a stale
+        read-back copy, and a concurrent change to the sources makes this retry from a fresh read.
+        The stored identity key moves with the sources (it is a hash of them), so a snapshot import
+        still verifies the row. One ``memory.sources_added`` audit row lands in the same transaction;
+        there is no outbox event, because no index reads a memory's sources. Anything that is not an
+        active memory in this scope raises ``ConflictError``, as in ``supersede_memory``.
+        """
+        self._require_scope(scope)
+        wanted = list(dict.fromkeys(source_ids))
+        self._require_sources_in_scope(scope, wanted)
+        for _attempt in range(_SOURCE_WRITE_ATTEMPTS):
+            with self.engine.connect() as connection:
+                payload = connection.execute(
+                    select(records.c.payload).where(
+                        records.c.record_type == "memory",
+                        records.c.id == memory_id,
+                        *self._scope_predicates(scope),
+                        func.json_extract(records.c.payload, "$.superseded_by_id").is_(None),
+                    )
+                ).scalar_one_or_none()
+            if payload is None:
+                raise ConflictError("memory is not an active memory in this scope")
+            memory = Memory.model_validate(payload)
+            added = [source_id for source_id in wanted if source_id not in memory.source_observation_ids]
+            if not added:
+                return memory
+            sources = [*memory.source_observation_ids, *added]
+            # A revision carries no identity key; every other memory's key hashes its sources.
+            identity_key = (
+                None
+                if memory.revision_of_id
+                else self._identity(memory.kind, memory.content, sources, memory.model_id, memory.prompt_version)
+            )
+            try:
+                with self.engine.begin() as connection:
+                    result = connection.execute(
+                        update(records)
+                        .where(
+                            records.c.record_type == "memory",
+                            records.c.id == memory_id,
+                            *self._scope_predicates(scope),
+                            func.json_extract(records.c.payload, "$.superseded_by_id").is_(None),
+                            func.json_extract(records.c.payload, "$.source_observation_ids")
+                            == func.json(json.dumps(memory.source_observation_ids)),
+                        )
+                        .values(
+                            payload=func.json_set(
+                                records.c.payload, "$.source_observation_ids", func.json(json.dumps(sources))
+                            ),
+                            identity_key=identity_key,
+                        )
+                    )
+                    if result.rowcount == 1:
+                        self._insert_audit_in_transaction(
+                            connection, scope, "memory.sources_added", memory_id, {"added": added}
+                        )
+            except IntegrityError:
+                raise ConflictError("an identical memory with these sources already exists") from None
+            if result.rowcount == 1:
+                return self.get_memory(scope, memory_id)
+            # Not written: it was closed to us (erased, superseded) or its sources moved. The next
+            # read tells which; a closed memory raises above, a moved one is retried.
+        raise ConflictError("memory sources kept changing; nothing was written")
+
+    def _require_sources_in_scope(self, scope: Scope, source_ids: Sequence[str]) -> None:
+        """Every id must be an observation in ``scope``: the check ``add_memory`` makes on creation."""
+        for source_id in source_ids:
+            try:
+                source = self.get_observation(scope, source_id)
+            except NotFoundError as exc:
+                with self.engine.connect() as connection:
+                    exists = connection.execute(
+                        select(records.c.id).where(records.c.id == source_id, records.c.record_type == "observation")
+                    ).scalar_one_or_none()
+                if exists is not None:
+                    raise ConflictError("source observation scope does not match memory scope") from exc
+                raise
+            if source.scope != scope:
+                raise ConflictError("source observation scope does not match memory scope")
 
     def revise_memory(
         self,

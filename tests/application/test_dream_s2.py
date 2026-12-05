@@ -218,6 +218,49 @@ def test_a_lost_supersede_race_is_skipped_and_logged(bundle: ServiceBundle, monk
     assert [row.action for row in bundle.repository.list_audit(SCOPE)].count("dreaming.skip") == 1
 
 
+def test_a_survivor_that_cannot_take_the_sources_is_skipped_and_nothing_is_merged(
+    bundle: ServiceBundle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If the survivor stopped being an active memory, the copies are left alone and the skip is logged."""
+    older_id, newer_id = duplicate_pair(bundle)
+
+    def survivor_gone(*_args: Any, **_kwargs: Any) -> Any:
+        raise ConflictError("memory is not an active memory in this scope")
+
+    monkeypatch.setattr(bundle.repository, "add_memory_sources", survivor_gone)
+    report = ConsolidationService(bundle.repository).consolidate(SCOPE, exclude_kinds=MARKER_KINDS)
+
+    assert report.skipped_supersedes == 1
+    assert bundle.repository.get_memory(SCOPE, older_id).superseded_by_id is None
+    assert bundle.repository.get_memory(SCOPE, newer_id).superseded_by_id is None
+    assert report.consolidated_memory_ids == []
+    assert [row.action for row in bundle.repository.list_audit(SCOPE)].count("dreaming.skip") == 1
+
+
+def test_a_dry_run_leaves_the_survivors_sources_alone(bundle: ServiceBundle) -> None:
+    _older_id, newer_id = duplicate_pair(bundle)
+    before = bundle.repository.get_memory(SCOPE, newer_id).source_observation_ids
+
+    ConsolidationService(bundle.repository).consolidate(SCOPE, exclude_kinds=MARKER_KINDS, dry_run=True)
+
+    assert bundle.repository.get_memory(SCOPE, newer_id).source_observation_ids == before
+    assert "memory.sources_added" not in actions(bundle)
+
+
+def test_a_chain_of_duplicates_ends_on_one_survivor_that_answers_for_all_of_them(bundle: ServiceBundle) -> None:
+    """Each round hands on the sources it just collected, so the last survivor holds every copy's."""
+    content = "the user keeps a steel kettle"
+    made = [remember(bundle, content) for _ in range(3)]
+    project(bundle)
+
+    ConsolidationService(bundle.repository).consolidate(SCOPE, exclude_kinds=MARKER_KINDS)
+
+    active = [m for m in bundle.repository.list_memories(SCOPE) if m.kind == "fact" and m.superseded_by_id is None]
+    assert [m.id for m in active] == [made[-1].id]
+    assert set(active[0].source_observation_ids) == {s for m in made for s in m.source_observation_ids}
+    assert len(active[0].source_observation_ids) == 3  # none twice
+
+
 # -- dry run -------------------------------------------------------------------------------------
 
 

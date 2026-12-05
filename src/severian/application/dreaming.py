@@ -893,6 +893,28 @@ class ConsolidationService:
                     }
                 )
                 planned_superseded.update(group.superseded_ids)
+            if not dry_run:
+                try:
+                    # The survivor answers for everything its duplicates were made from. ``consolidate``
+                    # has always promised this; until 0.6.7 only the summary memory carried it. Written
+                    # BEFORE any supersede: stopped half-way, the survivor holds a little extra
+                    # provenance, never less than the merge needs.
+                    self._repository.add_memory_sources(scope, survivor.id, sorted(group.merged_source_ids))
+                except ConflictError as exc:
+                    # Owner decision 7: a lost race is "skip and log", never a failed pass. The survivor
+                    # is no longer an active memory here, so there is nothing to fold the copies into.
+                    for old_id in group.superseded_ids:
+                        report.skipped_supersedes += 1
+                        blocked.add(old_id)
+                        self._repository.append_audit(
+                            scope,
+                            action="dreaming.skip",
+                            target_id=old_id,
+                            metadata_={"reason": str(exc), "replacement_id": survivor.id},
+                        )
+                        report.audit_events += 1
+                    report.duplicate_groups.append(group)
+                    continue
             for old_id in group.superseded_ids:
                 # OPS-05: idempotent re-run — a second consolidate pass on
                 # the same scope must not crash on an already-superseded
