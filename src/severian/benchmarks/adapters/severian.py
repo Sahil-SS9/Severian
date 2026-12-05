@@ -52,7 +52,14 @@ class SeverianAdapter:
         self._min_fused_score = min_fused_score
         self._min_coverage = min_coverage
         self._embedding = embedding
-        self._root = Path(workdir or tempfile.mkdtemp(prefix="severian-bench-"))
+        # A folder the adapter makes for itself is removed on close() or when the adapter
+        # is dropped; one the caller supplies is the caller's and is never touched.
+        self._own_dir: tempfile.TemporaryDirectory[str] | None = None
+        if workdir:
+            self._root = Path(workdir)
+        else:
+            self._own_dir = tempfile.TemporaryDirectory(prefix="severian-bench-", ignore_cleanup_errors=True)
+            self._root = Path(self._own_dir.name)
         self._root.mkdir(parents=True, exist_ok=True)
         database = self._root / "severian.db"
         fts = self._root / "severian.fts"
@@ -410,6 +417,8 @@ class SeverianAdapter:
 
     def close(self) -> None:
         self._bundle.close()
+        if self._own_dir is not None:
+            self._own_dir.cleanup()
 
     # -- metadata ----------------------------------------------------------
 
