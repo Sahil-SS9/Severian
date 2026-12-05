@@ -235,6 +235,13 @@ class RetrievalService:
                 # C1: a marker is never a search result, so it must not consume a rank position
                 # or a result slot either.
                 continue
+            if memory.superseded_by_id is not None:
+                # 0.6.7: a replaced memory belongs to no index (ProjectionCoordinator._converge keeps
+                # active heads only), so a row found here is left over: an index that missed the
+                # replacing write, or a worker that did not know the event. The canonical record
+                # wins. Skipped like a marker, so it takes no rank position or result slot, and an
+                # erased fact can never come back through a row an index kept.
+                continue
             lexical_rank = next(
                 (position for position, hit in enumerate(lexical_hits, start=1) if hit.memory_id == memory_id),
                 None,
@@ -361,6 +368,10 @@ class RetrievalService:
                     if hit.memory_id in present:
                         continue
                     memory = self.repository.get_memory(scope, hit.memory_id)
+                    if is_marker(memory) or memory.superseded_by_id is not None:
+                        # The same two skips as the main loop in ``search``: a marker is never a result,
+                        # and a replaced memory (a leftover index row; 0.6.7) never comes back by a link.
+                        continue
                     if as_of is not None and not self._known_by(scope, memory, as_of):
                         continue
                     present.add(memory.id)
