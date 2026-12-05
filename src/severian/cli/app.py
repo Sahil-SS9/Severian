@@ -1339,6 +1339,70 @@ def episode(
         bundle.close()
 
 
+@cli.command("prune-index")
+def prune_index(
+    database: Path = typer.Option(..., "--database"),
+    fts: Path = typer.Option(..., "--fts"),
+    vectors: Path = typer.Option(..., "--vectors"),
+    apply: bool = typer.Option(
+        False,
+        "--apply",
+        help="Delete the rows. Without it this is a dry run: it reports what it would delete and changes nothing.",
+    ),
+) -> None:
+    """Remove search-index rows whose memory is no longer active. A dry run unless --apply is given.
+
+    The keyword and vector indexes should hold exactly the active memories. A replaced memory (merged
+    away, archived or erased) used to leave its rows behind; ``audit`` reports them as orphan rows and
+    deletes nothing. This is the supported way to remove them: it deletes index rows only, never anything
+    in the canonical store, and it looks every memory up again first so a row whose memory is active
+    again is kept. Back up the index files first, as for any change to a live store.
+
+    The dry run reads the files through read-only connections and changes not one byte. Exit code 0 when
+    the run did what was asked; with --apply, 1 if any orphan row is left or a delete failed.
+    """
+    from severian.infrastructure.audit import audit_store
+    from severian.infrastructure.indexprune import apply_prune, plan_prune
+
+    try:
+        before = audit_store(database, fts, vectors)
+    except FileNotFoundError as error:
+        raise typer.BadParameter(f"store file not found: {error}") from error
+    plan = plan_prune(before)
+    payload: dict[str, Any] = {
+        "format": "severian-prune-index-v1",
+        "mode": "apply" if apply else "dry-run",
+        "orphans": {
+            before.label(key): {index: len(ids) for index, ids in by_index.items()} for key, by_index in plan.items()
+        },
+        "orphans_total": {
+            index: sum(len(by_index[index]) for by_index in plan.values()) for index in ("lexical", "vector")
+        },
+    }
+    failed = False
+    if apply and plan:
+        bundle = build_default_service(database=database, fts=fts, vectors=vectors)
+        try:
+            outcome = apply_prune(bundle, plan)
+        finally:
+            bundle.close()
+        after = plan_prune(audit_store(database, fts, vectors))
+        payload["deleted"] = {"lexical": outcome["deleted_lexical"], "vector": outcome["deleted_vector"]}
+        payload["skipped_active"] = outcome["skipped_active"]
+        payload["errors"] = outcome["errors"]
+        payload["remaining"] = {
+            index: sum(len(by_index[index]) for by_index in after.values()) for index in ("lexical", "vector")
+        }
+        failed = bool(outcome["errors"]) or any(payload["remaining"].values())
+    elif apply:  # nothing to remove: say so in the same shape
+        payload.update(
+            deleted={"lexical": 0, "vector": 0}, skipped_active=0, errors=[], remaining={"lexical": 0, "vector": 0}
+        )
+    _emit(payload)
+    if failed:
+        raise typer.Exit(code=1)
+
+
 @cli.command("audit")
 def audit(
     database: Path = typer.Option(..., "--database"),

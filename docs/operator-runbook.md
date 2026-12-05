@@ -480,6 +480,31 @@ Severian is designed **local-first**. The current posture:
   have the old file open keep writing to it, so stop or restart every store
   opener (gateways, drain, MCP) before a swap and start them after it.
 
+- **Search-index rows left behind by a replaced memory: remove them (0.6.7).**
+  Until 0.6.7 a nightly merge, a retention archive or an erase replaced a
+  memory in the store without telling the search indexes, so the replaced copy
+  kept turning up in search beside its survivor. From 0.6.7 the replacing write
+  tells the indexes in the same transaction, and search skips any replaced
+  memory whatever an index still holds, so nothing new is left behind and old
+  leftovers stop showing at once. To remove the leftovers themselves:
+
+  ```bash
+  severian audit        --database … --fts … --vectors … | jq '.findings_by_kind'   # orphan_* kinds
+  severian prune-index  --database … --fts … --vectors …                          # dry run: counts only
+  severian prune-index  --database … --fts … --vectors … --apply
+  ```
+
+  The dry run reads the files read-only and changes not one byte. `--apply`
+  deletes index rows only (never anything in the store), looks each memory up
+  again first so a row whose memory is active again is kept, and exits 1 if any
+  orphan row is left. Back the two index files up first (copy them while the
+  bots are quiet). The deleted rows are derived data: `rebuild-vectors` or the
+  worker recreates the row of any memory that is still active.
+
+  Order of a rollout: move the worker and the nightly dream job to 0.6.7 first,
+  then the bots. A worker still on an older version acknowledges the new
+  `memory.superseded` event without acting on it.
+
 ## 6. systemd unit example (API + worker)
 
 ```ini

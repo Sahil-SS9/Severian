@@ -247,7 +247,7 @@ uv run python examples/quickstart.py
 | **MCP** | full seven-tool surface over stdio for Claude Code, Codex, OpenCode and Claude Desktop: [docs/integrations.md](docs/integrations.md). Tools: ingest, search, get, correct, forget, task progress, shared search. Launch is fail-closed: pin `--tenant-id`/`--profile-id` (or the `SEVERIAN_MCP_*` pair), or pass `--trusted-single-tenant` on a trusted single-user host. |
 | **Python** | `severian.composition.build_bundle(...)`; see [examples/quickstart.py](examples/quickstart.py) |
 | **HTTP** | `uv run severian serve` (dev server); client in `severian.sdk.client` |
-| **CLI** | `severian ingest / search / work / export / import / audit / rebuild-vectors / jobs requeue / ...` (`--help` lists all) |
+| **CLI** | `severian ingest / search / work / export / import / audit / prune-index / rebuild-vectors / jobs requeue / ...` (`--help` lists all) |
 
 The MCP launch binding pins **tenant and profile only**; `collection_id`, `agent_id` and `session_id` stay
 caller-chosen for each tool call. Give every harness its own profile in [docs/integrations.md](docs/integrations.md).

@@ -13,7 +13,8 @@ creation, no WAL checkpoint, no repair. It reports:
 ``repair_store`` fixes only what is safe, through the normal service wiring: it re-queues stuck jobs
 and writes the lexical, vector and cue rows that are missing from their indexes. It never deletes a
 memory, an observation or a relation, and it leaves orphaned index rows alone (they are reported;
-``severian rebuild-vectors`` is the tool for those).
+``severian prune-index`` removes them, as a dry run first, and ``severian rebuild-vectors`` repairs the
+vector side).
 """
 
 from __future__ import annotations
