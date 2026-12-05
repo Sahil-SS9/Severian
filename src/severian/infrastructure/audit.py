@@ -132,6 +132,7 @@ def audit_store(database: Path, fts: Path, vectors: Path, *, now: datetime | Non
         memories: dict[str, dict[str, Any]] = {}
         memory_scope: dict[str, ScopeKey] = {}
         observations: dict[str, str | None] = {}
+        observation_scope: dict[str, ScopeKey] = {}
         relations: list[tuple[ScopeKey, dict[str, Any]]] = []
         entities: set[str] = set()
         rows = store.execute(
@@ -152,6 +153,7 @@ def audit_store(database: Path, fts: Path, vectors: Path, *, now: datetime | Non
                 memory_scope[rid] = key
             elif kind == "observation":
                 observations[rid] = payload.get("superseded_by_id")
+                observation_scope[rid] = key
             elif kind == "relation":
                 relations.append((key, payload))
             elif kind == "entity":
@@ -202,7 +204,7 @@ def audit_store(database: Path, fts: Path, vectors: Path, *, now: datetime | Non
             active[memory_scope[memory_id]][memory_id] = payload
 
     _check_sources(report, memories, memory_scope, observations, relations, entities)
-    _check_truth_chains(report, memories, memory_scope)
+    _check_truth_chains(report, memories, memory_scope, observation_scope)
 
     lexical_ids: dict[ScopeKey, set[str]] = {}
     cue_ids: dict[ScopeKey, set[str]] = {}
@@ -418,8 +420,28 @@ def _check_sources(
         )
 
 
+_SOURCE_REVISED = "source-rev:"
+
+
+def _replacement_is_sound(
+    target: str, key: ScopeKey, memories: dict[str, dict[str, Any]], observation_scope: dict[str, ScopeKey]
+) -> bool:
+    """A replaced-by link must name a memory, the erased marker, or (0.6.7) a revised source.
+
+    ``supersede_memories_for_source`` marks a memory stale with ``source-rev:<observation>`` when the
+    observation it came from is revised. That names an observation, not a memory, and is sound while the
+    observation exists in the same scope: the rule the snapshot exporter already applies.
+    """
+    if target == ERASED or target in memories:
+        return True
+    return target.startswith(_SOURCE_REVISED) and observation_scope.get(target[len(_SOURCE_REVISED) :]) == key
+
+
 def _check_truth_chains(
-    report: AuditReport, memories: dict[str, dict[str, Any]], memory_scope: dict[str, ScopeKey]
+    report: AuditReport,
+    memories: dict[str, dict[str, Any]],
+    memory_scope: dict[str, ScopeKey],
+    observation_scope: dict[str, ScopeKey],
 ) -> None:
     """Truth state is computed at read time from replacement links, so those links must be sound."""
     broken: dict[ScopeKey, list[str]] = defaultdict(list)
@@ -428,7 +450,7 @@ def _check_truth_chains(
     for memory_id, payload in memories.items():
         key = memory_scope[memory_id]
         target = payload.get("superseded_by_id")
-        if target is not None and target != ERASED and target not in memories:
+        if target is not None and not _replacement_is_sound(target, key, memories, observation_scope):
             broken[key].append(memory_id)
         parent = payload.get("revision_of_id")
         if parent is not None and parent not in memories:

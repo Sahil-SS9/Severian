@@ -193,6 +193,49 @@ def test_broken_and_looping_replacement_chains_are_reported(healthy, tmp_path):
     assert kinds["replacement_loop"] == 1
 
 
+def _first_memory_and_its_source(store: sqlite3.Connection) -> tuple[str, str]:
+    row = store.execute("SELECT id, payload FROM records WHERE record_type = 'memory' ORDER BY id").fetchone()
+    return row[0], json.loads(row[1])["source_observation_ids"][0]
+
+
+def _mark_replaced_by(store: sqlite3.Connection, memory_id: str, marker: str) -> None:
+    store.execute(
+        "UPDATE records SET payload = json_set(payload, '$.superseded_by_id', ?) WHERE id = ?", (marker, memory_id)
+    )
+
+
+def test_a_source_revision_marker_is_not_a_missing_replacement(healthy, tmp_path):
+    """A memory whose source was revised is replaced by ``source-rev:<observation>`` on purpose (0.6.7)."""
+    folder = tmp_path / "revised"
+    shutil.copytree(healthy, folder)
+    with _edit(folder / "s.db") as store:
+        memory_id, source_id = _first_memory_and_its_source(store)
+        _mark_replaced_by(store, memory_id, f"source-rev:{source_id}")
+    _, report = _run(folder)
+    assert report["findings_by_kind"].get("replacement_target_missing", 0) == 0
+
+
+def test_a_source_revision_marker_naming_no_observation_is_still_reported(healthy, tmp_path):
+    folder = tmp_path / "forged"
+    shutil.copytree(healthy, folder)
+    with _edit(folder / "s.db") as store:
+        memory_id, _ = _first_memory_and_its_source(store)
+        _mark_replaced_by(store, memory_id, "source-rev:no-such-observation")
+    _, report = _run(folder)
+    assert report["findings_by_kind"]["replacement_target_missing"] == 1
+
+
+def test_a_source_revision_marker_naming_another_scopes_observation_is_still_reported(healthy, tmp_path):
+    folder = tmp_path / "foreign"
+    shutil.copytree(healthy, folder)
+    with _edit(folder / "s.db") as store:
+        memory_id, source_id = _first_memory_and_its_source(store)
+        _mark_replaced_by(store, memory_id, f"source-rev:{source_id}")
+        store.execute("UPDATE records SET session_id = 'elsewhere' WHERE id = ?", (source_id,))
+    _, report = _run(folder)
+    assert report["findings_by_kind"]["replacement_target_missing"] == 1
+
+
 def test_a_missing_store_file_is_a_clean_error(tmp_path):
     result = CliRunner().invoke(
         cli,
