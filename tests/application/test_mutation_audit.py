@@ -96,7 +96,9 @@ def test_erasing_a_memory_audits_the_tombstone_link(bundle: ServiceBundle, tmp_p
     assert [(row.target_id, row.metadata["replacement_id"]) for row in supersedes] == [(memory.id, tombstone_id)]
     # The tombstone's own creation is still audited, so the pair tells the whole story.
     assert (tombstone_id, "memory.create") in {(row.target_id, row.action) for row in audit(bundle)}
-    assert_no_projection_events(bundle)
+    # 0.6.7: erasing supersedes the memory, and that write now owes the search indexes one removal.
+    owed = [item for item in bundle.repository.pending_outbox() if item.kind == "memory.superseded"]
+    assert [item.payload["id"] for item in owed] == [memory.id]
     round_trip(bundle, tmp_path, "erase")
 
 

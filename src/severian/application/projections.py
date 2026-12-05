@@ -10,7 +10,7 @@ from severian.domain.hits import VectorHit
 from severian.domain.models import Event, Memory, Scope
 
 # Outbox event kinds that touch the memory projections (see ProjectionCoordinator.apply).
-_PROJECTED_EVENTS = frozenset({"memory.created", "memory.revised", "memory.rolled_back"})
+_PROJECTED_EVENTS = frozenset({"memory.created", "memory.revised", "memory.rolled_back", "memory.superseded"})
 
 
 @runtime_checkable
@@ -93,6 +93,10 @@ class ProjectionCoordinator:
           (``revision_of_id``)
         - ``memory.rolled_back`` → the restored memory and the demoted
           head (the memory whose ``superseded_by_id`` points at it)
+        - ``memory.superseded``  → the memory that was replaced (0.6.7): it is
+          no longer an active head, so it leaves both indexes. Written by the
+          guarded ``supersede_memory`` (dream merge, retention archive, erase)
+          in the same transaction as the supersede itself.
         - anything else          → nothing (no projection impact)
 
         Every touched id then converges to its CURRENT canonical state:
@@ -111,7 +115,14 @@ class ProjectionCoordinator:
         for event in events:
             if event.kind not in _PROJECTED_EVENTS:
                 continue
-            memory = self.repository.get_memory(event.scope, str(event.payload["id"]))
+            try:
+                memory = self.repository.get_memory(event.scope, str(event.payload["id"]))
+            except NotFoundError:
+                # Purged from the store before its event was applied: it is "missing", which the
+                # convergence below deletes from both indexes. Without this one poison event would
+                # fail every pass until it reached the failed state and raised a false alarm.
+                touched.setdefault(str(event.payload["id"]), event.scope)
+                continue
             touched.setdefault(memory.id, event.scope)
             if event.kind == "memory.revised" and memory.revision_of_id is not None:
                 touched.setdefault(memory.revision_of_id, event.scope)

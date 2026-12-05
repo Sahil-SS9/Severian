@@ -9,6 +9,7 @@ the switch.
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -152,6 +153,121 @@ def test_the_dream_pass_projects_what_it_wrote(bundle: ServiceBundle, monkeypatc
     worker = DerivationWorker(bundle.repository, bundle.derivation, bundle.projection)
     assert worker.dream_pass().processed == 1
     assert bundle.repository.pending_outbox() == []
+
+
+def project(bundle: ServiceBundle) -> None:
+    """Apply what the writes left pending, as the worker's next pass would."""
+    events = bundle.repository.pending_outbox()
+    if events:
+        bundle.projection.apply(events)
+        bundle.repository.ack_outbox_many([event.id for event in events])
+
+
+def _indexed_in_both(bundle: ServiceBundle, memory_id: str, query: str) -> tuple[bool, bool]:
+    """Whether the keyword index and the vector index still hold this memory."""
+    keyword = any(hit.memory_id == memory_id for hit in bundle.lexical.search(SCOPE, query, limit=50))
+    vector = memory_id in bundle.vector.list_memory_ids(SCOPE)
+    return keyword, vector
+
+
+def _two_indexed_copies(bundle: ServiceBundle) -> tuple[Memory, Memory]:
+    """Two identical facts, both already in both indexes: the state a store is in the night a merge runs."""
+    older = remember(bundle, "the user keeps a steel kettle")
+    newer = remember(bundle, "the user keeps a steel kettle")
+    project(bundle)
+    assert _indexed_in_both(bundle, older.id, "steel kettle") == (True, True)
+    assert _indexed_in_both(bundle, newer.id, "steel kettle") == (True, True)
+    return older, newer
+
+
+def test_a_merged_copy_leaves_both_search_indexes_when_the_dream_pass_runs(
+    bundle: ServiceBundle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0.6.7: the merge replaced the older copy in the store but left it searchable (found on 2026-12-05)."""
+    monkeypatch.setenv("SEVERIAN_DREAMING", "1")
+    older, newer = _two_indexed_copies(bundle)
+    bundle.repository.enqueue_job(SCOPE, DREAM_JOB, {"mode": "consolidate"})
+    worker = DerivationWorker(bundle.repository, bundle.derivation, bundle.projection)
+
+    summary = worker.dream_pass()
+
+    assert (summary.processed, summary.failed, summary.projection_failed) == (1, 0, 0)
+    assert bundle.repository.get_memory(SCOPE, older.id).superseded_by_id == newer.id
+    assert _indexed_in_both(bundle, older.id, "steel kettle") == (False, False)
+    assert _indexed_in_both(bundle, newer.id, "steel kettle") == (True, True)  # the survivor stays findable
+    assert bundle.repository.pending_outbox() == []
+
+
+def test_the_dream_tick_does_the_same(bundle: ServiceBundle, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SEVERIAN_DREAMING", "1")
+    older, newer = _two_indexed_copies(bundle)
+    worker = DerivationWorker(bundle.repository, bundle.derivation, bundle.projection)
+
+    worker.dream_tick(tenant_id=SCOPE.tenant_id, profile_id=SCOPE.profile_id)
+
+    assert _indexed_in_both(bundle, older.id, "steel kettle") == (False, False)
+    assert _indexed_in_both(bundle, newer.id, "steel kettle") == (True, True)
+
+
+def test_an_index_outage_during_the_pass_leaves_the_removal_waiting_and_the_next_pass_finishes_it(
+    bundle: ServiceBundle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The removal rides the outbox: a failing index is counted, the event is kept, the next pass retries."""
+    monkeypatch.setenv("SEVERIAN_DREAMING", "1")
+    older, _newer = _two_indexed_copies(bundle)
+    bundle.repository.enqueue_job(SCOPE, DREAM_JOB, {"mode": "consolidate"})
+    worker = DerivationWorker(bundle.repository, bundle.derivation, bundle.projection)
+    real_delete = bundle.vector.delete
+
+    def sidecar_is_away(_memory_id: str) -> None:
+        raise OSError("vector sidecar is away")
+
+    monkeypatch.setattr(bundle.vector, "delete", sidecar_is_away)
+    broken = worker.dream_pass()
+    assert broken.projection_failed == 1
+    assert bundle.repository.pending_outbox() != []  # waiting, not dropped
+    assert older.id in bundle.vector.list_memory_ids(SCOPE)  # the outage really did stop the removal
+
+    monkeypatch.setattr(bundle.vector, "delete", real_delete)
+    worker.drain(gateway=bundle.gateway)  # an ordinary idle pass sweeps the waiting backlog
+    assert _indexed_in_both(bundle, older.id, "steel kettle") == (False, False)
+    assert bundle.repository.pending_outbox() == []
+
+
+def _aged_fact(bundle: ServiceBundle, content: str, *, days: int) -> Memory:
+    observation = bundle.repository.add_observation(
+        Observation(scope=SCOPE, content=content, raw_content=content, source={"uri": f"note://{uuid.uuid4().hex}"})
+    )
+    memory = Memory(
+        scope=SCOPE,
+        kind="fact",
+        content=content,
+        source_observation_ids=[observation.id],
+        model_id="test",
+        prompt_version="p1",
+        confidence=0.9,
+    ).model_copy(update={"created_at": datetime.now(UTC) - timedelta(days=days)})
+    return bundle.repository.add_memory(memory)
+
+
+def test_a_retention_archive_takes_the_archived_memory_out_of_both_indexes(
+    bundle: ServiceBundle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The other dream path that retires a memory (replaced by an archive marker) had the same gap."""
+    monkeypatch.setenv("SEVERIAN_DREAMING", "1")
+    old = _aged_fact(bundle, "the user once kept a copper pan", days=60)
+    fresh = remember(bundle, "the user keeps a steel kettle")
+    project(bundle)
+    assert _indexed_in_both(bundle, old.id, "copper pan") == (True, True)
+    bundle.repository.enqueue_job(SCOPE, DREAM_JOB, {"mode": "retention-archive", "policy": {"max_age_days": 30}})
+    worker = DerivationWorker(bundle.repository, bundle.derivation, bundle.projection)
+
+    summary = worker.dream_pass()
+
+    assert (summary.processed, summary.failed, summary.projection_failed) == (1, 0, 0)
+    assert bundle.repository.get_memory(SCOPE, old.id).superseded_by_id is not None
+    assert _indexed_in_both(bundle, old.id, "copper pan") == (False, False)
+    assert _indexed_in_both(bundle, fresh.id, "steel kettle") == (True, True)  # inside the policy: untouched
 
 
 def test_the_dream_tick_queues_and_runs_in_one_pass(bundle: ServiceBundle, monkeypatch: pytest.MonkeyPatch) -> None:

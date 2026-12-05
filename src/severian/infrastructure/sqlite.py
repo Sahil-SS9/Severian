@@ -1898,7 +1898,8 @@ class SQLiteRepository(TaskNoteStore):
         never lost to a stale read-back copy. A row that does not match — absent,
         foreign scope, erased or already superseded — is refused with
         ``ConflictError``; there is no diagnostic read that could tell them apart
-        (owner rule 20/11). The ``memory.supersede`` audit row lands in the same
+        (owner rule 20/11). The ``memory.supersede`` audit row and the ``memory.superseded`` outbox
+        event (0.6.7: it takes the replaced memory out of both search indexes) land in the same
         transaction.
         """
         self._require_scope(scope)
@@ -1925,6 +1926,11 @@ class SQLiteRepository(TaskNoteStore):
                     memory_id,
                     {"replacement_id": replacement_id},
                 )
+                # The projections hold active heads only: tell them this one just stopped being one.
+                # Until 0.6.7 this write was audit-only, so a dream merge left the replaced copy in
+                # both search indexes. Same transaction as the supersede: no window where one exists
+                # without the other, and a crash leaves neither.
+                self._insert_outbox_in_transaction(connection, scope, "memory.superseded", memory_id)
         if result.rowcount != 1:
             # ONE conditional UPDATE, so ONE outcome class (owner rule 20/11). A
             # row that did not match is not an active memory in this scope:
@@ -2161,6 +2167,17 @@ class SQLiteRepository(TaskNoteStore):
         audit = AuditEvent(scope=scope, action=action, target_id=target_id, metadata=metadata)
         connection.execute(records.insert().values(**cls._record_values("audit", audit)))
         return audit
+
+    @classmethod
+    def _insert_outbox_in_transaction(cls, connection: Connection, scope: Scope, kind: str, memory_id: str) -> None:
+        """Append ONE pending outbox event for ``memory_id`` inside the caller's transaction (0.6.7).
+
+        Outbox only: for a guarded write that already writes its own audit row with its own metadata
+        (``supersede_memory``), so ``_insert_events_in_transaction`` (which adds a second, bare audit
+        row) is the wrong tool. The event is what makes the projections catch up with the write.
+        """
+        event = Event(scope=scope, kind=kind, payload={"id": memory_id})
+        connection.execute(records.insert().values(**cls._record_values("outbox", event, status="pending")))
 
     def add_entity(self, scope: Scope, kind: str, name: str) -> Entity:
         self._require_scope(scope)

@@ -805,8 +805,11 @@ def test_supersede_memory_writes_one_audit_row_and_refuses_a_second(backend, tmp
         backend.supersede_memory(scope, keeper.id, keeper.id)  # itself
     assert len(_audit_rows(backend, scope, "memory.supersede")) == 1
 
-    assert _outbox_ids(backend) == before
-    _assert_no_new_outbox_events(backend)
+    # 0.6.7: the one guarded write that DOES drive the projections. The replaced memory must leave the
+    # search indexes, so the write owes them exactly one event naming it; the refused calls added none.
+    # (Every other guarded write below stays audit-only.)
+    new_events = [item for item in backend.pending_outbox() if item.id not in before]
+    assert [(item.kind, item.payload["id"]) for item in new_events] == [("memory.superseded", loser.id)]
     _audit_round_trip(backend, scope, tmp_path, "supersede")
 
 

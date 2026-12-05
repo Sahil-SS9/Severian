@@ -29,6 +29,7 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 import pytest  # noqa: E402
 
 from severian.application.projections import ProjectionCoordinator  # noqa: E402
+from severian.domain.errors import ConflictError  # noqa: E402
 from severian.domain.models import Collection, Event, Memory, Scope  # noqa: E402
 from severian.infrastructure.fts import FTS5Index  # noqa: E402
 from severian.infrastructure.sqlite import SQLiteRepository  # noqa: E402
@@ -267,6 +268,52 @@ def test_revised_supersedes_old_head_in_projections(env) -> None:
     assert env["vector"].count(scope) == 1
     assert env["fts"].count(scope) == 1
     assert revision.id in [r.memory_id for r in env["vector"].search(scope, "updated backup schedule", limit=5)]
+
+
+def test_superseded_takes_the_replaced_memory_out_of_both_projections(env) -> None:
+    """0.6.7: the guarded supersede (dream merge, retention archive, erase) now owes the projections a removal."""
+    scope = _scope()
+    older, newer = _memory(scope, 1), _memory(scope, 2)
+    events = _events_from_memories(env["repo"], [older, newer], scope=scope)
+    env["coordinator"].apply(events)
+    env["repo"].ack_outbox_many([e.id for e in events])
+    assert env["vector"].count(scope) == 2 and env["fts"].count(scope) == 2
+
+    env["repo"].supersede_memory(scope, older.id, newer.id)
+    owed = [e for e in env["repo"].pending_outbox() if e.kind == "memory.superseded"]
+    assert [e.payload["id"] for e in owed] == [older.id]
+    env["coordinator"].apply(owed)
+
+    assert env["vector"].list_memory_ids(scope) == {newer.id}
+    assert [hit.memory_id for hit in env["fts"].search(scope, "backup job", limit=10)] == [newer.id]
+
+
+def test_a_failed_supersede_owes_the_projections_nothing(env) -> None:
+    scope = _scope()
+    older, newer = _memory(scope, 1), _memory(scope, 2)
+    _events_from_memories(env["repo"], [older, newer], scope=scope)
+    env["repo"].supersede_memory(scope, older.id, newer.id)
+    before = [e.id for e in env["repo"].pending_outbox()]
+
+    with pytest.raises(ConflictError):
+        env["repo"].supersede_memory(scope, older.id, newer.id)  # already superseded: refused
+    with pytest.raises(ConflictError):
+        env["repo"].supersede_memory(_scope("x"), newer.id, older.id)  # another scope: refused
+
+    assert [e.id for e in env["repo"].pending_outbox()] == before
+
+
+def test_an_event_for_a_memory_purged_before_it_was_applied_removes_its_rows_instead_of_failing(env) -> None:
+    """The memory is gone from the store, so it is 'missing': the convergence deletes it from both indexes."""
+    scope = _scope()
+    ghost = _memory(scope, 7)
+    env["coordinator"].index_memory(ghost)  # indexed earlier; the store no longer has it
+    assert env["vector"].list_memory_ids(scope) == {ghost.id}
+
+    env["coordinator"].apply([Event(scope=scope, kind="memory.superseded", payload={"id": ghost.id})])
+
+    assert env["vector"].list_memory_ids(scope) == set()
+    assert env["fts"].search(scope, "backup job", limit=10) == []
 
 
 def test_rolled_back_restores_and_demotes(env) -> None:

@@ -300,6 +300,12 @@ class ScopedCanonicalPort(Protocol):
         changes nothing. This deliberately does not distinguish "absent" from
         "already superseded": a diagnostic read would be a second, non-atomic
         source of truth and could reveal that a foreign-scope row exists.
+
+        The same transaction writes one ``memory.supersede`` audit row and one ``memory.superseded``
+        outbox event (0.6.7). The projections hold active heads only, so the event is what takes the
+        replaced memory out of the keyword and vector indexes: for a dream merge, a retention archive
+        and an erase alike. Before 0.6.7 this write was audit-only and the replaced copy stayed
+        searchable until something rebuilt the index.
         """
         ...
     def add_memory_sources(self, scope: Scope, memory_id: str, source_ids: Sequence[str]) -> Memory:
