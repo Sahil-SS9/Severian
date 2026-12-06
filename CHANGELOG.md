@@ -3,7 +3,7 @@
 All notable changes to Severian. Dates are release dates (YYYY-MM-DD). Behaviour switches named here are environment
 variables; see the Configuration table in the [README](README.md).
 
-## [Unreleased]
+## [0.6.7] - 2026-12-06
 
 ### Added
 - **`severian prune-index` removes search-index rows that belong to no active memory.** The store audit already
