@@ -570,12 +570,28 @@ def test_close_memory_skips_a_superseded_memory(backend) -> None:
     assert backend.close_memory(scope, old.id, valid_until=_CLOSED_AT, replaced_by_id="x") is False
 
 
-def test_close_memory_survives_a_usage_update(backend) -> None:
-    if isinstance(backend, PostgreSQLBackend):
-        pytest.skip(
-            "record_memory_usage is broken on PostgreSQL on the base branch (jsonb_set is given a "
-            "VARCHAR path and an integer); not caused by close_memory, tracked as a separate finding"
+def test_record_memory_usage_counts_each_hit_on_an_active_memory_only(backend) -> None:
+    """One more hit, one more count, on both backends; a replaced memory is left alone."""
+    scope = _unique_scope()
+    observation = backend.add_observation(Observation(scope=scope, content="obs"))
+    memory = backend.add_memory(
+        Memory(
+            scope=scope,
+            kind="fact",
+            content="used",
+            confidence=0.9,
+            source_observation_ids=[observation.id],
+            model_id="m",
+            prompt_version="v",
         )
+    )
+    assert backend.record_memory_usage(scope, memory.id).usage_count == 1
+    assert backend.record_memory_usage(scope, memory.id).usage_count == 2
+    backend.supersede_memories_for_source(scope, observation.id)
+    assert backend.record_memory_usage(scope, memory.id).usage_count == 2  # a replaced memory is not counted
+
+
+def test_close_memory_survives_a_usage_update(backend) -> None:
     scope = _unique_scope()
     old, new = _pair(backend, scope)
     backend.close_memory(scope, old.id, valid_until=_CLOSED_AT, replaced_by_id=new.id)

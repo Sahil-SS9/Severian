@@ -98,10 +98,10 @@ def _iso(value: datetime | None) -> str | None:
 # at 65535/statement; SQLite at 32766 (3.32+). 5000 is safely under both.
 _ACK_CHUNK = 5000
 
-# ``jsonb_set`` path for the supersede write. It MUST be a ``text[]``: passing a
-# bare ``VARCHAR`` path (the base-branch ``record_memory_usage`` bug) is what made
-# that statement unusable on PostgreSQL.
+# ``jsonb_set`` needs a ``text[]`` path and a ``jsonb`` value. A bare ``VARCHAR`` path or an integer value makes the
+# statement unusable on PostgreSQL, so each payload key written this way has its own typed path.
 SUPERSEDED_BY_PATH = sa_text("'{superseded_by_id}'::text[]")
+USAGE_COUNT_PATH = sa_text("'{usage_count}'::text[]")
 
 # How often add_memory_sources re-reads and retries when the memory's sources moved under it.
 _SOURCE_WRITE_ATTEMPTS = 3
@@ -1381,8 +1381,8 @@ class PostgreSQLBackend(TaskNoteStore):
                 .values(
                     payload=func.jsonb_set(
                         records.c.payload,
-                        "{usage_count}",
-                        (records.c.payload["usage_count"].astext.cast(Integer) + 1),
+                        USAGE_COUNT_PATH,
+                        func.to_jsonb(records.c.payload["usage_count"].astext.cast(Integer) + 1),
                     )
                 )
             )
