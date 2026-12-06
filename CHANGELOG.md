@@ -3,6 +3,63 @@
 All notable changes to Severian. Dates are release dates (YYYY-MM-DD). Behaviour switches named here are environment
 variables; see the Configuration table in the [README](README.md).
 
+## [Unreleased]
+
+### Added
+- **`severian prune-index` removes search-index rows that belong to no active memory.** The store audit already
+  reported these rows and, by design, deleted none; the only other tool, `rebuild-vectors`, repairs the vector side
+  alone. After the overnight merges there was no supported way to clear what they left behind. `prune-index` is a dry
+  run unless `--apply` is given: the dry run reads the three files read-only and prints per-scope counts. `--apply`
+  deletes index rows only (never anything in the store), looks every memory up again first so a row whose memory has
+  become active since is kept, audits again, and exits 1 if any orphan row is left or a delete failed. A second run
+  finds nothing to do. On a copy of the live store (2026-12-05) the dry run counted 573 keyword rows and 11 vector
+  rows; `--apply` removed all of them, left every stored record byte-for-byte unchanged, and all three files passed
+  their integrity check.
+
+### Fixed
+- **A replaced memory no longer turns up in search.** Two gaps let it happen. The write that replaces a memory (the
+  nightly merge, the retention archive and erase all use it) updated the store but told the search indexes nothing,
+  so the replaced copy stayed in both and surfaced beside its survivor. It now records a `memory.superseded` event in
+  the same transaction, and the projector removes the copy's rows from both indexes. Separately, search trusted
+  whatever the indexes returned. It now checks the stored record of every hit and skips a replaced memory, by the
+  same rule the projector uses, so leftover rows stop showing the moment a process runs this version, before any
+  clean-up. A fact that a newer one closed in time (`SEVERIAN_TRUTH_RESOLUTION`) still shows in the history view,
+  labelled historical. Measured on a copy of the live store, with 120 sample questions (all 31 facts that a nightly
+  merge had absorbed an older copy into, plus 89 others): the 0.6.6 code returned a replaced copy in the top 10 of 20
+  questions (21 copies in all); 0.6.7 returns none, before and after `prune-index`. Every question that found its
+  answer before still finds it, and no result from the top 5 dropped out of the top 10. Cleaning does shift the lower
+  half of some lists: 15 of the 1,101 results, all ranked 6th or lower, left a top 10.
+- **The surviving fact of a merge carries the merged copies' sources.** The merge always said it combined the
+  sources, but only the summary memory received them. The surviving fact kept its own, so an "as of" search for a
+  date before the survivor's own source message could not find it, and a fact judged by its sources looked younger
+  than it was. The merge now adds the copies' sources to the survivor first, before it replaces anything, so a stop
+  half-way leaves extra provenance and never a gap. Merges made before this fix are not repaired. The storage
+  backends gain `add_memory_sources` (SQLite and PostgreSQL, under the same contract tests).
+- **The store audit no longer reports a revised-source marker as a missing replacement.** When a memory's source
+  observation is revised, the memory is marked replaced by `source-rev:<observation>` on purpose, and the audit read
+  that as a replacement that does not exist. A marker that names nothing, or another scope's observation, is still
+  reported.
+- **The benchmark adapter removes the temporary folder it made.** Every adapter that made its own temporary folder
+  left it behind after `close()`: a run of the benchmark tests left 22 `severian-bench-*` folders. The adapter now
+  removes its own folder on `close()` or when dropped; a folder you supply is never touched.
+- **The memory usage counter works on PostgreSQL.** With usage tracking on, the counter handed PostgreSQL a path and a
+  value type it rejects (`function jsonb_set(jsonb, character varying, integer) does not exist`). Nothing in
+  production turns tracking on, so no running store was affected. The test that hid it is no longer skipped, and a new
+  conformance test counts hits on both backends.
+
+### Changed
+- **A merged fact now depends on every observation it was merged from,** the rule consolidated summaries already
+  follow: revising or erasing any one of those source messages retires the merged fact.
+- Dev-only: the lock moves `filelock` from 4.2.4 to 4.3.3, because CI's dependency scan now reports 30 advisories
+  against 4.2.4. `filelock` reaches the project only through the audit tool in the dev group, so nothing that ships
+  changes.
+
+### Upgrading from 0.6.6
+Move the worker and the nightly dream job to 0.6.7 before the bots: a worker on an older version acknowledges the new
+`memory.superseded` event without acting on it. Once everything runs 0.6.7, run `severian prune-index` (a dry run),
+and after backing up the two index files, `--apply` to remove the rows earlier merges left behind. Search hides them
+in the meantime.
+
 ## [0.6.6] - 2026-12-05
 
 ### Added
