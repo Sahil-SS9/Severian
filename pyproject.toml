@@ -97,6 +97,7 @@ packages = ["severian"]
 [[tool.mypy.overrides]]
 module = [
     "sentence_transformers", "sentence_transformers.*",
+    "torch", "torch.*",
     "onnxruntime", "onnxruntime.*",
     "numpy", "numpy.*",
     "severian_native",

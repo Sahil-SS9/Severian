@@ -5,6 +5,20 @@ variables; see the Configuration table in the [README](README.md).
 
 ## [Unreleased]
 
+### Added
+- **The embedding sidecar can hold a GPU memory ceiling (`SEVERIAN_SIDECAR_GPU_MIB`).** Up to 16 connections used to
+  run model calls at the same time, and the CUDA allocator kept every buffer the largest call had grown. With the
+  variable set, model calls (embedding and rerank) run one at a time in arrival order, and after any call that leaves
+  the process above the ceiling the cached GPU memory is released. Unset, nothing changes. On a replay of 2,000 mixed
+  requests from 16 callers (short, 8,000-character and 100-text rerank), the unchanged sidecar on an RTX 3090 ended at
+  3,202 MiB and kept it; with a 2,000 MiB ceiling it peaked at and ended at 1,960 MiB, and 200 fixed texts gave vectors
+  byte-identical to the live sidecar's. The ceiling counts allocator memory; `nvidia-smi` shows about 316 MiB more for
+  the CUDA context. A queued request holds one of the daemon's 16 connection slots, so with 16 simultaneous callers
+  more requests are refused at the first attempt (324 of 2,000 against about 233 without a ceiling); with the client's
+  normal three attempts 1,996 of 2,000 succeeded, against 1,998 without.
+- **`SEVERIAN_SIDECAR_MAX_TOKENS` bounds the tokens per encode in the sidecar.** Off by default (the model's own
+  limit). A text longer than the bound gets a different vector, so set it before indexing, not after.
+
 ### Fixed
 - **A bare `pytest`, and CI, now run every test in the tree.** `pyproject.toml` lists the test folders by hand and four
   locations were missing: `tests/infrastructure`, `tests/ci`, `tests/examples` and

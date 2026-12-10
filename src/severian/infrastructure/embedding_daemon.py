@@ -16,12 +16,14 @@ import signal
 import socket
 import stat
 import threading
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from typing import Any
 
-from severian.application.rerank import load_reranker, rerank_max_tokens, rerank_model
+from severian.application.rerank import _positive_int, load_reranker, rerank_max_tokens, rerank_model
 from severian.infrastructure.qwen_embedding import QWEN_DIMENSION, QwenEmbedding
 from severian.infrastructure.remote_qwen_embedding import RERANK_REQUEST_BYTES
+from severian.infrastructure.sidecar_guard import MAX_TOKENS_ENV, GpuGuard, guard_from_env
 
 MAX_RERANK_TEXTS = 100
 
@@ -37,13 +39,23 @@ class EmbeddingSocketDaemon:
     MAX_CONCURRENT_CONNECTIONS = 16
     REQUEST_TIMEOUT_SECONDS = 2.0
 
-    def __init__(self, socket_path: str | Path, *, embedding: Any | None = None, reranker: Any | None = None) -> None:
+    def __init__(
+        self,
+        socket_path: str | Path,
+        *,
+        embedding: Any | None = None,
+        reranker: Any | None = None,
+        guard: GpuGuard | None = None,
+    ) -> None:
         path = Path(socket_path)
         if not path.is_absolute():
             raise ValueError("embedding socket path must be absolute")
         self.socket_path = path
-        self.embedding = embedding if embedding is not None else QwenEmbedding(device=sidecar_device())
+        self.embedding = embedding if embedding is not None else _default_embedding()
         self.reranker = reranker
+        # R-1: with a guard, model calls run one at a time and cached GPU memory is released over the ceiling.
+        # Without one (the default) calls run in parallel exactly as before.
+        self._guard = guard
         self._server: socket.socket | None = None
         self._socket_inode: int | None = None
         self._connection_slots = threading.BoundedSemaphore(self.MAX_CONCURRENT_CONNECTIONS)
@@ -175,12 +187,17 @@ class EmbeddingSocketDaemon:
             return
 
         try:
-            vector = self.embedding.encode(text) if operation == "encode" else self.embedding.encode_query(text)
+            with self._model_call():
+                vector = self.embedding.encode(text) if operation == "encode" else self.embedding.encode_query(text)
             values = self._validated_vector(vector)
             self._send(connection, {"ok": True, "vector": values})
         except Exception:
             # Do not leak model errors or supplied text over a shared boundary.
             self._send(connection, {"ok": False, "error": "embedding unavailable"})
+
+    def _model_call(self) -> AbstractContextManager[None]:
+        """The slot a model call runs in: the guard's one-at-a-time queue, or no restriction without a guard."""
+        return self._guard.serialised() if self._guard is not None else nullcontext()
 
     def _rerank(self, connection: socket.socket, request: dict[str, Any]) -> None:
         query, texts = request.get("query"), request.get("texts")
@@ -197,7 +214,9 @@ class EmbeddingSocketDaemon:
             self._send(connection, {"ok": False, "error": "rerank unavailable"})
             return
         try:
-            scores = [float(score) for score in self.reranker.score(query, texts)]
+            with self._model_call():
+                raw_scores = self.reranker.score(query, texts)
+            scores = [float(score) for score in raw_scores]
             if len(scores) != len(texts) or not all(math.isfinite(score) for score in scores):
                 raise ValueError("invalid rerank scores")
             self._send(connection, {"ok": True, "scores": scores})
@@ -258,6 +277,23 @@ def sidecar_device() -> str:
     return os.environ.get("SEVERIAN_SIDECAR_DEVICE", "").strip() or "cpu"
 
 
+def sidecar_max_tokens() -> int | None:
+    """``SEVERIAN_SIDECAR_MAX_TOKENS``: cut every text the sidecar encodes to this many model tokens; None = no cut.
+
+    A text longer than the bound gets a different vector from the one the model's own limit gives, so set it before
+    indexing, not after.
+    """
+    return _positive_int(MAX_TOKENS_ENV)
+
+
+def _default_embedding() -> QwenEmbedding:
+    """The sidecar's own model. The token bound is passed only when set, so an unset bound is today's exact call."""
+    bound = sidecar_max_tokens()
+    if bound is None:
+        return QwenEmbedding(device=sidecar_device())
+    return QwenEmbedding(device=sidecar_device(), max_tokens=bound)
+
+
 def reranker_from_env() -> Any | None:
     """The shared cross-encoder named by ``SEVERIAN_RERANK``, on the sidecar device; None when unset."""
     model = rerank_model()
@@ -276,7 +312,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run the private Severian Qwen embedding sidecar.")
     parser.add_argument("--socket", required=True, type=_absolute_socket_argument)
     args = parser.parse_args(argv)
-    daemon = EmbeddingSocketDaemon(args.socket, reranker=reranker_from_env())
+    daemon = EmbeddingSocketDaemon(args.socket, reranker=reranker_from_env(), guard=guard_from_env(sidecar_device()))
 
     def _stop(_signum: int, _frame: object) -> None:
         daemon.close()
@@ -302,4 +338,4 @@ if __name__ == "__main__":  # pragma: no cover - module entry point
     raise SystemExit(main())
 
 
-__all__ = ["EmbeddingSocketDaemon", "main", "reranker_from_env", "sidecar_device"]
+__all__ = ["EmbeddingSocketDaemon", "main", "reranker_from_env", "sidecar_device", "sidecar_max_tokens"]
