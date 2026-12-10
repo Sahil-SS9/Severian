@@ -11,11 +11,11 @@ variables; see the Configuration table in the [README](README.md).
   variable set, model calls (embedding and rerank) run one at a time in arrival order, and after any call that leaves
   the process above the ceiling the cached GPU memory is released. Unset, nothing changes. On a replay of 2,000 mixed
   requests from 16 callers (short, 8,000-character and 100-text rerank), the unchanged sidecar on an RTX 3090 ended at
-  3,202 MiB and kept it; with a 2,000 MiB ceiling it peaked at and ended at 1,960 MiB, and 200 fixed texts gave vectors
-  byte-identical to the live sidecar's. The ceiling counts allocator memory; `nvidia-smi` shows about 316 MiB more for
-  the CUDA context. A queued request holds one of the daemon's 16 connection slots, so with 16 simultaneous callers
-  more requests are refused at the first attempt (324 of 2,000 against about 233 without a ceiling); with the client's
-  normal three attempts 1,996 of 2,000 succeeded, against 1,998 without.
+  3,202 MiB and kept it; with a 2,000 MiB ceiling it peaked at and ended at 1,960 MiB, and 200 fixed texts gave
+  vectors byte-identical to the live sidecar's. The ceiling counts allocator memory; `nvidia-smi` shows about 316 MiB
+  more for the CUDA context. A queued request holds one of the daemon's 16 connection slots, so with 16 simultaneous
+  callers more requests are refused at the first attempt (324 of 2,000 against about 233 without a ceiling); with the
+  client's normal three attempts 1,996 of 2,000 succeeded, against 1,998 without.
 - **`SEVERIAN_SIDECAR_MAX_TOKENS` bounds the tokens per encode in the sidecar.** Off by default (the model's own
   limit). A text longer than the bound gets a different vector, so set it before indexing, not after.
 - **The embedding sidecar answers `describe`.** `health` only says it is up. `describe` (client method
@@ -24,22 +24,37 @@ variables; see the Configuration table in the [README](README.md).
   memory guard's counters, start time, pid, and requests served per caller label and operation. It never returns
   request text, and it does not wait for the model, so it still answers while the sidecar is busy. Callers can name
   themselves with `SEVERIAN_CALLER_LABEL` (or `caller=` on the client); a request without a label is counted as
-  `unlabelled`, and at most 32 distinct labels are kept (the rest count under `other`). Requests from older clients are
-  unchanged. An older sidecar refuses a labelled request and `describe`, so set the label only after the sidecar is
-  upgraded.
-
-- **The fact pass can fall over between endpoints (`SEVERIAN_FACTS_URLS`).** An ordered JSON list of `{url, model[, key_file]}`: the first is preferred, a member that is down or busy is skipped at once, only the last is retried, and an unreadable reply is not handed on. A key is read from its file at each call and is never logged, stored or shown, even if a server echoes it back. All members down keeps the old rule (jobs wait, no attempt spent). Each fact records the model that served it. `SEVERIAN_FACTS_URL` alone behaves exactly as before.
-
-- **`severian doctor`: one read-only health report.** Versions, the sidecar's `describe`, waiting and dead-lettered jobs, index match and store consistency, each as ok, warn, fault or not run (a check that could not run is never a fault; exit 1 only on a fault). A sidecar with `SEVERIAN_SIDECAR_MAX_TOKENS` set is flagged as needing a re-index decision. A store nothing has open is read through a private copy that is removed afterwards, so the store folder is left exactly as found.
+  `unlabelled`, and at most 32 distinct labels are kept (the rest count under `other`). Requests from older clients
+  are unchanged. An older sidecar refuses a labelled request and `describe`, so set the label only after the sidecar
+  is upgraded.
+- **The fact pass can fall over between endpoints (`SEVERIAN_FACTS_URLS`).** An ordered JSON list of entries with a `url`, a
+  `model` and an optional `key_file`: the first is preferred, a member that is down or busy is skipped at once, only the last is retried, and
+  an unreadable reply is not handed on. A key is read from its file at each call and is never logged, stored or shown,
+  even if a server echoes it back. All members down keeps the old rule (jobs wait, no attempt spent). Each fact
+  records the model that served it. `SEVERIAN_FACTS_URL` alone behaves exactly as before.
+- **`severian doctor`: one read-only health report.** Versions, the sidecar's `describe`, waiting and dead-lettered
+  jobs, index match and store consistency, each as ok, warn, fault or not run (a check that could not run is never a
+  fault; exit 1 only on a fault). A sidecar with `SEVERIAN_SIDECAR_MAX_TOKENS` set is flagged as needing a re-index
+  decision. A store nothing has open is read through a private copy that is removed afterwards, so the store folder is
+  left exactly as found.
 
 ### Fixed
-- **`severian_task_progress` `list` returns a short page.** On the live store it returned 272 notes with their whole text (about 350 KB), too much for a model to read in one result. It now returns each note's name, time and first 200 characters, newest first, 50 to a page (and never more than a fixed character budget, so a page stays under 20,000 characters), with a `next_cursor` to follow; the cursor is a position in the newest-first order, so a note set while paging cannot make a page repeat or skip one. `get` returns a task's full text as before. The same in the Hermes provider and the MCP server; no note is changed or cleared.
-- **Closing two providers at once no longer fails.** `SeverianMemoryProvider.shutdown` found its bundle in the shared list of bundles by position, closed it, and then deleted that position; two providers closed from two threads could each delete a position the other had already shifted (an `IndexError`, or the wrong bundle forgotten). The bundle is now taken out of the list under a lock and closed after the lock is released, so both providers are closed, nothing is raised, and a second shutdown finds nothing to close.
-- **The whole-number environment reader has a public name.** `application/rerank.py` exposes `positive_int_env`
-  (the same reader the reranker already used); the embedding sidecar's daemon and memory guard use it instead of
-  importing a private helper across modules, and a gate test fails if any module imports a private name from `rerank`.
-- **A bare `pytest`, and CI, now run every test in the tree.** `pyproject.toml` lists the test folders by hand and four
-  locations were missing: `tests/infrastructure`, `tests/ci`, `tests/examples` and
+- **`severian_task_progress` `list` returns a short page.** On the live store it returned 272 notes with their whole
+  text (about 350 KB), too much for a model to read in one result. It now returns each note's name, time and first 200
+  characters, newest first, 50 to a page (and never more than a fixed character budget, so a page stays under 20,000
+  characters), with a `next_cursor` to follow; the cursor is a position in the newest-first order, so a note set while
+  paging cannot make a page repeat or skip one. `get` returns a task's full text as before. The same in the Hermes
+  provider and the MCP server; no note is changed or cleared.
+- **Closing two providers at once no longer fails.** `SeverianMemoryProvider.shutdown` found its bundle in the shared
+  list of bundles by position, closed it, and then deleted that position; two providers closed from two threads could
+  each delete a position the other had already shifted (an `IndexError`, or the wrong bundle forgotten). The bundle is
+  now taken out of the list under a lock and closed after the lock is released, so both providers are closed, nothing
+  is raised, and a second shutdown finds nothing to close.
+- **The whole-number environment reader has a public name.** `application/rerank.py` exposes `positive_int_env` (the
+  same reader the reranker already used); the embedding sidecar's daemon and memory guard use it instead of importing
+  a private helper across modules, and a gate test fails if any module imports a private name from `rerank`.
+- **A bare `pytest`, and CI, now run every test in the tree.** `pyproject.toml` lists the test folders by hand and
+  four locations were missing: `tests/infrastructure`, `tests/ci`, `tests/examples` and
   `tests/test_extraction_warning_regression.py`. That is 55 tests that were skipped by default (they pass at 0.6.7; CI
   runs a bare `pytest -q -ra`, so it skipped them too). They are added, and a gate test,
   `tests/gates/test_testpaths_cover_tree.py`, now fails and names the location whenever a test module sits outside the
