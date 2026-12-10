@@ -83,6 +83,12 @@ variables; see the Configuration table in the [README](README.md).
   9.81 s to 1.81 s (0.185 of base). Cost: with the main scope loaded (97,730 rows, 384 dimensions) the
   process grows by about 254 MB, 117 MB of it the matrix itself, and nothing on a repeat search; the
   budget is `SEVERIAN_VECTOR_CACHE_MAX_MB` (default 512).
+- **A write in flight can no longer hide behind the vector cache.** `upsert` moved the cache's write
+  counter before it encoded and wrote, so a search that ran in that window — milliseconds to seconds,
+  because the encode is a sidecar call — stamped its matrix with the new counter while reading the rows
+  from before the write. After the commit the stamp still matched, so every later search served a matrix
+  missing that memory. The counter now moves after the write is visible, and on failure too, and the stamp
+  is read again after the fetch so a matrix is only cached when nothing wrote while it was being read.
 
 ## [0.6.7] - 2026-12-06
 

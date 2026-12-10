@@ -8,6 +8,7 @@ checked on every search. `SEVERIAN_VECTOR_CACHE=0` turns it off.
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -124,3 +125,55 @@ def test_the_cached_results_equal_the_uncached_results(
     monkeypatch.setenv("SEVERIAN_VECTOR_CACHE", "0")
     uncached = [(hit.memory_id, hit.score) for hit in index.search(SCOPE, "alpha beta gamma", limit=10)]
     assert cached == uncached
+
+
+# -- LA-K7: a write in flight must not leave the cache permanently missing it ------------------------
+
+class SlowEmbedding(HashEmbedding):
+    """Encoding blocks on a gate for one marked write, like a sidecar call that takes a moment."""
+
+    def __init__(self, dimension: int = 32) -> None:
+        super().__init__(dimension=dimension)
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def encode(self, text: str) -> list[float]:
+        blocked = threading.current_thread().name == "writer" and "zebra-marker" in text
+        if blocked and not self.release.is_set():
+            self.entered.set()
+            self.release.wait(10)
+        return super().encode(text)
+
+
+def test_a_write_in_flight_is_not_cached_over(tmp_path: Path) -> None:
+    """A search that runs while a write is encoding must not leave the cache missing that write.
+
+    `upsert` used to bump the write counter before it encoded and wrote, so a search in that window
+    stamped its matrix with the new counter but read the rows from before the write — and after the
+    commit the stamp still matched, so every later search served the stale matrix (Kensei's LA-K7 PoC).
+    """
+    embedding = SlowEmbedding()
+    index = LocalVectorIndex(tmp_path / "x.vec", embedding)
+    for number in range(20):
+        index.upsert(_memory(number))
+    index.search(SCOPE, "alpha", limit=5)  # the cache is warm before the write starts
+
+    new = Memory(
+        scope=SCOPE,
+        kind="fact",
+        content="zebra-marker the new memory",
+        source_observation_ids=["o999"],
+        model_id="local/test-model",
+        prompt_version="prompt-v1",
+        confidence=0.9,
+    )
+    writer = threading.Thread(target=index.upsert, args=(new,), name="writer")
+    writer.start()
+    assert embedding.entered.wait(10), "the writer never reached its encode step"
+    index.search(SCOPE, "zebra-marker the new memory", limit=5)  # runs while the write is in flight
+    embedding.release.set()
+    writer.join()
+
+    after = {hit.memory_id for hit in index.search(SCOPE, "zebra-marker the new memory", limit=5)}
+    assert new.id in after, "the cache kept a matrix from before the write, forever"
+    index.close()

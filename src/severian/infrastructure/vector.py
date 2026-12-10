@@ -383,13 +383,18 @@ class LocalVectorIndex:
         self.connection.close()
 
     def upsert(self, memory: Memory) -> None:
-        self._write_seq += 1
-        vector = self.embedding.encode(memory.content)
-        self.connection.execute(_UPSERT_SQL, _row(memory, vector))
-        self.connection.commit()
+        try:
+            vector = self.embedding.encode(memory.content)
+            self.connection.execute(_UPSERT_SQL, _row(memory, vector))
+            self.connection.commit()
+        finally:
+            # LA-K7: the counter moves AFTER the row is visible — and on failure too, because a failed
+            # write must invalidate a cache just the same. Bumping it before the encode let a search in
+            # that window stamp its matrix with the new counter while reading the rows from before the
+            # write, and the stamp then matched forever.
+            self._write_seq += 1
 
     def upsert_many(self, memories: list[Memory]) -> None:
-        self._write_seq += 1
         """Bulk upsert in ONE transaction (zero-debt 3.3).
 
         The rebuild/batch path must not commit per row — one commit for
@@ -397,18 +402,18 @@ class LocalVectorIndex:
         """
         if not memories:
             return
-        rows = [_row(memory, self.embedding.encode(memory.content)) for memory in memories]
         try:
+            rows = [_row(memory, self.embedding.encode(memory.content)) for memory in memories]
             self.connection.executemany(_UPSERT_SQL, rows)
             self.connection.commit()
-        except Exception:
-            self.connection.rollback()
-            raise
+        finally:
+            # LA-K7: after the commit, and on failure.
+            self._write_seq += 1
 
     def delete(self, memory_id: str) -> None:
-        self._write_seq += 1
         self.connection.execute("DELETE FROM memory_vectors WHERE memory_id = ?", (memory_id,))
         self.connection.commit()
+        self._write_seq += 1  # LA-K7: after the commit
 
     def count(self, scope: Scope) -> int:
         return int(
@@ -435,7 +440,6 @@ class LocalVectorIndex:
         return {str(row[0]) for row in rows}
 
     def clear(self, scope: Scope | None = None) -> None:
-        self._write_seq += 1
         if scope is None:
             self.connection.execute("DELETE FROM memory_vectors")
         else:
@@ -446,6 +450,7 @@ class LocalVectorIndex:
                 tuple(scope.model_dump().values()),
             )
         self.connection.commit()
+        self._write_seq += 1  # LA-K7: after the commit
 
     def search(self, scope: Scope, query: str, *, limit: int = 20) -> list[VectorHit]:
         with recall_stage("vectors"):
@@ -589,7 +594,9 @@ class LocalVectorIndex:
             if not rows:
                 return []
             memory_ids, matrix32, row_norm = self._build_matrix(rows)
-            if stamp is not None and int(matrix32.nbytes) <= vector_cache_max_bytes():
+            # LA-K7: a write that lands between the stamp and the fetch would leave this matrix short a
+            # row with a stamp that still matches afterwards, so the stamp is read again before caching.
+            if stamp is not None and self._change_stamp() == stamp and int(matrix32.nbytes) <= vector_cache_max_bytes():
                 self._matrix_cache = (stamp, scope_key, memory_ids, matrix32, row_norm)
         dim = self.embedding.dimension
         n = len(memory_ids)
