@@ -124,6 +124,12 @@ variables; see the Configuration table in the [README](README.md).
   never fell back, leaving the imported (or revised) memory invisible to it. `severian import` is the
   restore path, so a restore would have silently thinned the fill. Both now write their links in their own
   transactions, on both backends, with the conversation taken from the imported observation or the store.
+- **The backfill command refuses to guess the store, and its dry run writes nothing.** With
+  `SEVERIAN_STORAGE` unset it opened `~/.hermes/severian`, created the folder if it was missing, and ran
+  the schema DDL before it knew this was a dry run. It now requires an explicitly named store
+  (`SEVERIAN_STORAGE` or `SEVERIAN_DSN`) and exits with a clear refusal otherwise; a dry run opens the
+  store read-only, creates nothing, and reports when the index tables are absent rather than creating
+  them. Only `--apply` and `--rollback` open it for writing.
 
 ## [0.6.7] - 2026-12-06
 
