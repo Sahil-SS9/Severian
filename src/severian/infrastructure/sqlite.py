@@ -21,6 +21,7 @@ from sqlalchemy import (
     bindparam,
     create_engine,
     func,
+    literal_column,
     or_,
     select,
     text,
@@ -133,9 +134,12 @@ _MEMORY_SOURCES_INDEXES = (
 )
 # R-22's index, folded into this migration as the review ruled: the closure lookup reads
 # `replaced_by_id` out of the payload and had no index to serve it.
+# Partial: almost every row has no replacement, and a full index made of NULLs looks worthless to SQLite once
+# ANALYZE has run (it then scanned the table, about 700 ms on the live copy). Over the set rows only it stays
+# selective with or without statistics.
 _REPLACED_BY_INDEX = (
-    "CREATE INDEX IF NOT EXISTS ix_records_replaced_by ON records "
-    "(json_extract(payload, '$.replaced_by_id'))"
+    "CREATE INDEX IF NOT EXISTS ix_records_replaced_by_set ON records "
+    "(json_extract(payload, '$.replaced_by_id')) WHERE json_extract(payload, '$.replaced_by_id') IS NOT NULL"
 )
 _MEMORY_SOURCES_MARKER_DDL = """
 CREATE TABLE IF NOT EXISTS memory_sources_state (
@@ -1397,6 +1401,16 @@ class SQLiteRepository(TaskNoteStore):
                 results.append(memory)
         return results
 
+    @staticmethod
+    def _scope_columns() -> tuple[Any, ...]:
+        return (records.c.tenant_id, records.c.profile_id, records.c.collection_id, records.c.agent_id,
+                records.c.session_id)
+
+    @staticmethod
+    def _row_in_scope(row: Any, scope: Scope) -> bool:
+        return (row.tenant_id, row.profile_id, row.collection_id, row.agent_id, row.session_id) == (
+            scope.tenant_id, scope.profile_id, scope.collection_id, scope.agent_id, scope.session_id)
+
     def get_memories(self, scope: Scope, memory_ids: Sequence[str]) -> list[Memory]:
         """Every memory in scope among ``memory_ids``, in one read per chunk (R-8)."""
         self._require_scope(scope)
@@ -1407,12 +1421,18 @@ class SQLiteRepository(TaskNoteStore):
         with self.engine.connect() as connection:
             for start in range(0, len(wanted), _GET_MANY_CHUNK):
                 chunk = wanted[start : start + _GET_MANY_CHUNK]
-                query = select(records.c.payload).where(
-                    records.c.record_type == "memory",
-                    records.c.id.in_(chunk),
-                    *self._scope_predicates(scope),
+                # Only the id is in the WHERE clause, so SQLite looks the rows up by primary key. With type and
+                # scope there too it picked the record_type index (no ANALYZE statistics) and walked every memory
+                # in the store: about 100 ms a recall on the live copy against 1 ms. Type and scope are applied
+                # here instead, on at most `chunk` rows.
+                query = select(records.c.payload, records.c.record_type, *self._scope_columns()).where(
+                    records.c.id.in_(chunk)
                 )
-                found.extend(Memory.model_validate(value) for value in connection.execute(query).scalars())
+                found.extend(
+                    Memory.model_validate(row.payload)
+                    for row in connection.execute(query)
+                    if row.record_type == "memory" and self._row_in_scope(row, scope)
+                )
         return found
 
     def get_memory(self, scope: Scope, memory_id: str) -> Memory:
@@ -1632,18 +1652,30 @@ class SQLiteRepository(TaskNoteStore):
         wanted = sorted({str(value) for value in replacement_ids})
         if not wanted:
             return []
-        query = (
-            select(records.c.payload)
-            .where(
-                records.c.record_type == "memory",
-                *self._scope_predicates(scope),
-                func.json_extract(records.c.payload, "$.superseded_by_id").is_(None),
-                func.json_extract(records.c.payload, "$.replaced_by_id").in_(wanted),
-            )
-            .order_by(func.json_extract(records.c.payload, "$.created_at"), records.c.id)
+        # Only the replaced_by_id test is in the WHERE clause, so SQLite uses ix_records_replaced_by_set. With type and
+        # scope there too it picked the record_type index and walked every memory (about 260 ms on the live copy).
+        # Type, scope and supersession are applied here, on the few rows that name one of the hits.
+        query = select(
+            records.c.payload,
+            records.c.record_type,
+            *self._scope_columns(),
+            func.json_extract(records.c.payload, "$.superseded_by_id").label("superseded_by_id"),
+            func.json_extract(records.c.payload, "$.created_at").label("created_at"),
+            records.c.id,
+        ).where(
+            # The path must be a literal, not a bound parameter, or SQLite cannot match the expression index; the
+            # IS NOT NULL term is what lets it use the partial index.
+            func.json_extract(records.c.payload, literal_column("'$.replaced_by_id'")).is_not(None),
+            func.json_extract(records.c.payload, literal_column("'$.replaced_by_id'")).in_(wanted),
         )
         with self.engine.connect() as connection:
-            return [Memory.model_validate(value) for value in connection.execute(query).scalars()]
+            rows = [
+                row
+                for row in connection.execute(query)
+                if row.record_type == "memory" and row.superseded_by_id is None and self._row_in_scope(row, scope)
+            ]
+        rows.sort(key=lambda row: (row.created_at is not None, row.created_at or "", row.id))
+        return [Memory.model_validate(row.payload) for row in rows]
 
     def list_memories(self, scope: Scope) -> list[Memory]:
         """List ACTIVE memories only — superseded revisions are excluded.

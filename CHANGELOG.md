@@ -40,6 +40,11 @@ variables; see the Configuration table in the [README](README.md).
 
 ### Fixed
 
+- **Two recall reads use their indexes on SQLite (R-18 follow-up).** Without `ANALYZE` statistics SQLite picked the
+  `record_type` index for the candidate read and the replaced-by lookup and walked every memory: about 100 ms and
+  260 ms on the live copy, against 1 ms each now. The replaced-by index is now partial (only rows that have a
+  replacement), so statistics cannot turn the lookup back into a scan either.
+
 - **`severian doctor` copies a cold store into the user's cache folder, not `/tmp` (B-5).** The live store is over a
   gigabyte and `/tmp` is RAM on many machines. `--scratch` chooses another folder.
 
