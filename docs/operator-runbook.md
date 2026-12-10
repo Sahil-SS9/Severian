@@ -370,7 +370,9 @@ Severian is designed **local-first**. The current posture:
   exhausted jobs — do not edit the database directly.
 
 - **User-fact jobs and the facts model (0.6.3).** With `SEVERIAN_USER_FACTS`
-  on, `severian work` checks the facts endpoint (`SEVERIAN_FACTS_URL`) once
+  on, `severian work` checks the facts endpoint (`SEVERIAN_FACTS_URL`, or every
+  member of `SEVERIAN_FACTS_URLS` when that ordered list is set: the pass runs when any
+  member is up and waits only when all are down) once
   before the fact pass: `GET /health`, else `GET <base>/models`, 3 s
   (`SEVERIAN_FACTS_PROBE_TIMEOUT`; `SEVERIAN_FACTS_PROBE=0` skips the check).
   If it is down the pass claims nothing and spends no attempt; the summary

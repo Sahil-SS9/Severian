@@ -28,6 +28,8 @@ variables; see the Configuration table in the [README](README.md).
   unchanged. An older sidecar refuses a labelled request and `describe`, so set the label only after the sidecar is
   upgraded.
 
+- **The fact pass can fall over between endpoints (`SEVERIAN_FACTS_URLS`).** An ordered JSON list of `{url, model[, key_file]}`: the first is preferred, a member that is down or busy is skipped at once, only the last is retried, and an unreadable reply is not handed on. A key is read from its file at each call and is never logged, stored or shown, even if a server echoes it back. All members down keeps the old rule (jobs wait, no attempt spent). Each fact records the model that served it. `SEVERIAN_FACTS_URL` alone behaves exactly as before.
+
 ### Fixed
 - **The whole-number environment reader has a public name.** `application/rerank.py` exposes `positive_int_env`
   (the same reader the reranker already used); the embedding sidecar's daemon and memory guard use it instead of

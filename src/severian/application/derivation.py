@@ -341,6 +341,7 @@ class DerivationService:
             reason = f"fact extraction raised {type(exc).__name__}: {exc}"
             return UserFacts(failed={observation.id: reason for _, observation, _ in turns})
         model_id = str(getattr(self._fact_extractor, "model", "unknown"))
+        served_by: dict[int, str] = getattr(found, "models", None) or {}  # R-3: the model that served each message
         published: list[Memory] = []
         for number, (said, observation, label) in enumerate(turns, 1):
             memories = []
@@ -361,7 +362,7 @@ class DerivationService:
                         kind=FACT_KIND,
                         content=self._dated(content, observation),
                         source_observation_ids=[observation.id],
-                        model_id=model_id,
+                        model_id=served_by.get(number) or model_id,
                         prompt_version=PROMPT_VERSION,
                         confidence=0.5,
                     )
