@@ -1,0 +1,126 @@
+"""R-6: the per-scope scoring matrix is cached in the process, keyed by a cheap change stamp.
+
+The vector stage re-reads every stored vector on every search. Caching the matrix per scope in the
+process removes the read; the cache must never serve a stale matrix, so it is keyed by a stamp that
+changes on any write — through this index or through another connection to the same file — and it is
+checked on every search. `SEVERIAN_VECTOR_CACHE=0` turns it off.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from severian.domain.models import Memory, Scope
+from severian.infrastructure.vector import HashEmbedding, LocalVectorIndex
+
+SCOPE = Scope(
+    tenant_id="t1",
+    profile_id="p1",
+    collection_id="c1",
+    agent_id="a1",
+    session_id="s1",
+)
+WORDS = "alpha beta gamma delta epsilon zeta eta theta"
+
+
+class Recorder:
+    """Proxy connection that counts the candidate reads."""
+
+    def __init__(self, connection: Any) -> None:
+        self._connection = connection
+        self.reads = 0
+
+    def execute(self, sql: str, parameters: Any = ()) -> Any:
+        if "SELECT memory_id, vector FROM memory_vectors" in sql:
+            self.reads += 1
+        return self._connection.execute(sql, parameters)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._connection, name)
+
+
+def _memory(number: int, *, scope: Scope = SCOPE) -> Memory:
+    return Memory(
+        scope=scope,
+        kind="fact",
+        content=f"memory {number} {WORDS}",
+        source_observation_ids=[f"o{number}"],
+        model_id="local/test-model",
+        prompt_version="prompt-v1",
+        confidence=0.9,
+    )
+
+
+@pytest.fixture
+def index(tmp_path: Path) -> LocalVectorIndex:
+    vector = LocalVectorIndex(tmp_path / "vectors.db", HashEmbedding(dimension=32))
+    for number in range(20):
+        vector.upsert(_memory(number))
+    yield vector
+    vector.close()
+
+
+def recording(index: LocalVectorIndex) -> Recorder:
+    recorder = Recorder(index.connection)
+    index.connection = recorder  # type: ignore[assignment]
+    return recorder
+
+
+def test_two_searches_with_no_write_read_the_vectors_once(index: LocalVectorIndex) -> None:
+    """The second search reuses the cached matrix: one read for two searches."""
+    recorder = recording(index)
+    first = index.search(SCOPE, "alpha beta", limit=5)
+    second = index.search(SCOPE, "alpha gamma", limit=5)
+    assert first and second, "the fixture must return hits, or the count proves nothing"
+    assert recorder.reads == 1, f"the vectors were read {recorder.reads} times for two searches"
+
+
+def test_a_write_through_the_index_is_seen(index: LocalVectorIndex) -> None:
+    """A write invalidates the cache: the next search sees the new memory."""
+    recorder = recording(index)
+    before = index.search(SCOPE, "alpha", limit=50)
+    added = _memory(99, scope=SCOPE)
+    index.upsert(added)
+    after = index.search(SCOPE, "alpha", limit=50)
+    assert added.id not in {hit.memory_id for hit in before}
+    assert added.id in {hit.memory_id for hit in after}, "the cached matrix served a stale result"
+    assert recorder.reads == 2
+
+
+def test_a_write_from_another_connection_is_seen(tmp_path: Path) -> None:
+    """Another process's write is seen too: the stamp is the database's, not this object's."""
+    path = tmp_path / "shared.db"
+    first = LocalVectorIndex(path, HashEmbedding(dimension=32))
+    for number in range(10):
+        first.upsert(_memory(number))
+    assert first.search(SCOPE, "alpha", limit=50)
+    second = LocalVectorIndex(path, HashEmbedding(dimension=32))
+    added = _memory(99)
+    second.upsert(added)
+    after = first.search(SCOPE, "alpha", limit=20)
+    assert added.id in {hit.memory_id for hit in after}, "a write from another connection was not seen"
+    first.close()
+    second.close()
+
+
+def test_the_switch_off_reads_every_time(index: LocalVectorIndex, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SEVERIAN_VECTOR_CACHE=0: no cache, one read per search, today's behaviour."""
+    monkeypatch.setenv("SEVERIAN_VECTOR_CACHE", "0")
+    recorder = recording(index)
+    index.search(SCOPE, "alpha beta", limit=5)
+    index.search(SCOPE, "alpha gamma", limit=5)
+    assert recorder.reads == 2, f"the cache was used with the switch off ({recorder.reads} reads)"
+
+
+def test_the_cached_results_equal_the_uncached_results(
+    index: LocalVectorIndex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Identical ids, order and scores with the cache on and off."""
+    monkeypatch.delenv("SEVERIAN_VECTOR_CACHE", raising=False)
+    cached = [(hit.memory_id, hit.score) for hit in index.search(SCOPE, "alpha beta gamma", limit=10)]
+    monkeypatch.setenv("SEVERIAN_VECTOR_CACHE", "0")
+    uncached = [(hit.memory_id, hit.score) for hit in index.search(SCOPE, "alpha beta gamma", limit=10)]
+    assert cached == uncached

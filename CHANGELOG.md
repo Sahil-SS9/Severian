@@ -73,6 +73,16 @@ variables; see the Configuration table in the [README](README.md).
   per-recall cache, so a recall embedded the question once; `PGVectorIndex` still called the encoder
   directly, so a PostgreSQL recall with a non-empty bootstrap scope embedded it twice. Both indexes use
   the cache now, and a PostgreSQL regression test asserts one encode with both scopes still assembled.
+- **The vector stage stops re-reading every stored vector on every search** (`SEVERIAN_VECTOR_CACHE`).
+  Each scope's float32 scoring matrix is kept in the process and checked against a cheap stamp on every
+  search — this index's own write counter plus `PRAGMA data_version`, which moves when another connection
+  commits — so a write by the worker is seen as promptly as one by the gateway. The largest row norm the
+  error bound needs is computed once with the matrix instead of on every search. Scoring, tie-breaking
+  and the exact-score pass are untouched; `SEVERIAN_VECTOR_CACHE=0` restores the old read-every-time
+  behaviour, and the cached and uncached results are asserted equal. On q20 the vector stage falls from
+  9.81 s to 1.81 s (0.185 of base). Cost: with the main scope loaded (97,730 rows, 384 dimensions) the
+  process grows by about 254 MB, 117 MB of it the matrix itself, and nothing on a repeat search; the
+  budget is `SEVERIAN_VECTOR_CACHE_MAX_MB` (default 512).
 
 ## [0.6.7] - 2026-12-06
 
