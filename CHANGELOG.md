@@ -31,6 +31,7 @@ variables; see the Configuration table in the [README](README.md).
 - **The fact pass can fall over between endpoints (`SEVERIAN_FACTS_URLS`).** An ordered JSON list of `{url, model[, key_file]}`: the first is preferred, a member that is down or busy is skipped at once, only the last is retried, and an unreadable reply is not handed on. A key is read from its file at each call and is never logged, stored or shown, even if a server echoes it back. All members down keeps the old rule (jobs wait, no attempt spent). Each fact records the model that served it. `SEVERIAN_FACTS_URL` alone behaves exactly as before.
 
 ### Fixed
+- **Closing two providers at once no longer fails.** `SeverianMemoryProvider.shutdown` found its bundle in the shared list of bundles by position, closed it, and then deleted that position; two providers closed from two threads could each delete a position the other had already shifted (an `IndexError`, or the wrong bundle forgotten). The bundle is now taken out of the list under a lock and closed after the lock is released, so both providers are closed, nothing is raised, and a second shutdown finds nothing to close.
 - **The whole-number environment reader has a public name.** `application/rerank.py` exposes `positive_int_env`
   (the same reader the reranker already used); the embedding sidecar's daemon and memory guard use it instead of
   importing a private helper across modules, and a gate test fails if any module imports a private name from `rerank`.

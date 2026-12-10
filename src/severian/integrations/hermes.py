@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from pathlib import Path
@@ -205,7 +206,8 @@ def _build_default_service_from_env() -> MemoryService:
             embedding=embedding,
         )
     # Keep the bundle reachable so shutdown() can release it.
-    provider_bundles.append(bundle)
+    with _provider_bundles_lock:
+        provider_bundles.append(bundle)
     return bundle.service
 
 
@@ -243,6 +245,10 @@ def _default_storage_root() -> Path:
 # Module-level registry of bundles created for zero-arg providers, so
 # shutdown() can close resources when the provider is torn down.
 provider_bundles: list[Any] = []
+# R-11: providers are closed from whichever thread the host shuts them down on. Every read or change of the list above
+# holds this lock, so two providers closing at once cannot shift each other's position (an IndexError, or the wrong
+# bundle forgotten, when each deleted a position found before the other's delete).
+_provider_bundles_lock = threading.Lock()
 
 
 class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
@@ -402,11 +408,16 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
             # Close the bundle that built this service. The registry
             # maps bundles in construction order; the service identity
             # disambiguates when several providers share a process.
-            for idx, bundle in enumerate(provider_bundles):
-                if bundle.service is self._service:
-                    bundle.close()
-                    del provider_bundles[idx]
-                    break
+            # The bundle is taken out of the registry under the lock and closed after it is released, so a slow
+            # close never holds up another provider's shutdown, and a second call finds nothing to close.
+            with _provider_bundles_lock:
+                mine = None
+                for idx, bundle in enumerate(provider_bundles):
+                    if bundle.service is self._service:
+                        mine = provider_bundles.pop(idx)
+                        break
+            if mine is not None:
+                mine.close()
 
     def teardown(self) -> None:
         """Compatibility alias for Hermes versions exposing ``teardown``."""
