@@ -61,6 +61,14 @@ variables; see the Configuration table in the [README](README.md).
   true, today's behaviour, so a direct caller still gets the excerpt — and the retrieval pipeline, which
   reads ids and scores only, asks for none. Ids, scores, order and the assembled prefetch text are
   unchanged on all four frozen query sets.
+- **One recall embeds the query once and reads the store once for its candidates.** A prefetch embedded
+  the question twice (once for the session scope, once for the bootstrap scope), and the ranking loop
+  read every candidate with its own statement — about a hundred statements per recall. The query vector
+  is now encoded once per recall, the candidates are read in one statement (`get_memories` on the port,
+  SQLite, PostgreSQL and the contract fake together), the block is assembled from one read of its hits
+  rather than one per hit, and a profile with no bootstrap rows — the default — no longer pays two full
+  searches to find nothing: one count answers it. Measured on a copy of the live store with the live
+  switch set: 11 to 13 statements per recall, from about 100.
 
 ## [0.6.7] - 2026-12-06
 

@@ -475,6 +475,10 @@ class MemoryService:
         # ``NotFoundError`` from the storage layer.
         return self._repository.get_observation(scope, observation_id)
 
+    def count_memories(self, scope: Scope) -> int:
+        """How many memories the scope holds: the cheap test a bootstrap search is worth running (R-8)."""
+        return self._repository.count_memories(scope)
+
     def get_memory(self, scope: Scope, memory_id: str) -> Memory:
         """Resolve a projected memory by id within scope.
 
@@ -901,8 +905,14 @@ class MemoryService:
         # shape and could drift from the real model. The repository is the
         # single source of truth for content.
         results: list[RetrievalResult] = []
+        # R-8: the block is assembled from one read of the hits, not one read per hit. A hit whose record
+        # is gone keeps today's contract: get_memory raises exactly as it did.
+        fetched = {
+            memory.id: memory
+            for memory in self._repository.get_memories(scope, [hit.memory_id for hit in hits])
+        }
         for hit in hits:
-            memory = self._repository.get_memory(scope, hit.memory_id)
+            memory = fetched.get(hit.memory_id) or self._repository.get_memory(scope, hit.memory_id)
             if is_marker(memory):
                 # C1: a marker handed in by id is dropped, exactly as search would have dropped it.
                 continue

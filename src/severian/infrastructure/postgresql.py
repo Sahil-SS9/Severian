@@ -190,6 +190,10 @@ def recall_deadline_hook(
     apply_recall_deadline(conn, active_recall())
 
 
+# Most ids one batched memory read asks for at a time (R-8).
+_GET_MANY_CHUNK = 500
+
+
 class PostgreSQLBackend(TaskNoteStore):
     _records = records
 
@@ -1396,6 +1400,24 @@ class PostgreSQLBackend(TaskNoteStore):
                     connection.execute(records.insert().values(**self._record_values("audit", audit)))
                 results.append(memory)
         return results
+
+    def get_memories(self, scope: Scope, memory_ids: Sequence[str]) -> list[Memory]:
+        """Every memory in scope among ``memory_ids``, in one read per chunk (R-8)."""
+        self._require_scope(scope)
+        wanted = sorted({str(value) for value in memory_ids})
+        if not wanted:
+            return []
+        found: list[Memory] = []
+        with self.engine.connect() as connection:
+            for start in range(0, len(wanted), _GET_MANY_CHUNK):
+                chunk = wanted[start : start + _GET_MANY_CHUNK]
+                query = select(records.c.payload).where(
+                    records.c.record_type == "memory",
+                    records.c.id.in_(chunk),
+                    *self._scope_predicates(scope),
+                )
+                found.extend(Memory.model_validate(value) for value in connection.execute(query).scalars())
+        return found
 
     def get_memory(self, scope: Scope, memory_id: str) -> Memory:
         self._require_scope(scope)

@@ -13,7 +13,7 @@ from typing import Any, Protocol
 
 from severian.application.message_units import MESSAGE_UNIT_KIND, message_units_enabled
 from severian.application.ports import CanonicalRepository
-from severian.application.retrieval import active_recall, recall_stage
+from severian.application.retrieval import active_recall, cached_query_vector, recall_stage
 from severian.domain.errors import VectorFormatError
 from severian.domain.hits import VectorHit  # re-export for backward compat (ARCH-03)
 from severian.domain.models import Memory, Scope
@@ -435,10 +435,10 @@ class LocalVectorIndex:
         # here; documents are ALWAYS encoded with the plain contract.
         with recall_stage("embed"):
             encode_query = getattr(self.embedding, "encode_query", None)
-            if encode_query is not None:
-                query_vector = encode_query(query)
-            else:
-                query_vector = self.embedding.encode(query)
+            query_vector = cached_query_vector(
+                (str(self.path), query),
+                lambda: encode_query(query) if encode_query is not None else self.embedding.encode(query),
+            )
         present = self._fetch_rows(
             f"""SELECT 1 FROM memory_vectors
               WHERE tenant_id = ? AND profile_id = ? AND collection_id = ?

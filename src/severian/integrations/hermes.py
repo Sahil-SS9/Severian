@@ -39,7 +39,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 from severian.application.anticipation import MAX_REMINDERS
 from severian.application.derivation import DerivationGateway
 from severian.application.eventtime import parse_time
-from severian.application.retrieval import RecallClock, recall_clock
+from severian.application.retrieval import RecallClock, query_vectors_cached, recall_clock
 from severian.application.service import SEARCH_VIEWS, MemoryService
 from severian.domain.errors import ConflictError, NotFoundError
 from severian.domain.models import Scope, TaskNote
@@ -555,7 +555,7 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
         the reason logged. Its stage timings (milliseconds only) are kept on ``last_recall_timings``.
         """
         clock = RecallClock.from_env()
-        with recall_clock(clock):
+        with recall_clock(clock), query_vectors_cached():
             try:
                 return self._prefetch_recall(query, session_id=session_id, **kwargs)
             finally:
@@ -614,12 +614,20 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
             derive=derive,
             gateway=self._gateway,
         )
-        bootstrap_hits = self._service.search(
-            bootstrap_scope,
-            query=query,
-            limit=limit,
-            derive=derive,
-            gateway=self._gateway,
+        # R-8: a profile with no bootstrap rows was paying two full searches to find nothing (A10: 5% of
+        # the words time). One count answers it, and on the common case the recall reads each index once.
+        bootstrap_hits = (
+            self._service.search(
+                bootstrap_scope,
+                query=query,
+                limit=limit,
+                derive=derive,
+                gateway=self._gateway,
+            )
+            # A bootstrap scope with no memories has nothing to find, but with derive=True it may still
+            # have observations to derive, so the skip only applies when no derivation was asked for.
+            if derive or self._service.count_memories(bootstrap_scope)
+            else []
         )
         if not bootstrap_hits:
             return self._service.assemble_context(

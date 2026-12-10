@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import re
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -237,6 +237,32 @@ def stop_recall_on_deadline(error: BaseException, stage: str) -> bool:
     return True
 
 
+#: The query vectors of the recall in progress, so one question asked of two scopes is encoded once.
+_QUERY_VECTORS: ContextVar[dict[tuple[str, str], list[float]] | None] = ContextVar(
+    "severian_query_vectors", default=None
+)
+
+
+@contextmanager
+def query_vectors_cached() -> Iterator[None]:
+    """Encode one query once for the whole recall (R-8)."""
+    token = _QUERY_VECTORS.set({})
+    try:
+        yield
+    finally:
+        _QUERY_VECTORS.reset(token)
+
+
+def cached_query_vector(key: tuple[str, str], encode: Callable[[], list[float]]) -> list[float]:
+    """The query vector for ``key``, encoded once per recall; ``encode`` runs outside a recall."""
+    cache = _QUERY_VECTORS.get()
+    if cache is None:
+        return encode()
+    if key not in cache:
+        cache[key] = encode()
+    return cache[key]
+
+
 @dataclass(frozen=True)
 class SearchTuning:
     """Step 2 search knobs. The defaults reproduce the pre-tuning behaviour exactly.
@@ -397,8 +423,11 @@ class RetrievalService:
         demote_assistant = assistant_weights_enabled() and not asks_what_was_said(stripped)
         ids = set(lexical_by_id) | set(vector_by_id) | set(cue_rank_by_id)
         ranked: list[RetrievalResult] = []
+        # R-8: one read for every candidate, not one read per candidate. A row the store no longer has
+        # keeps today's contract: get_memory raises exactly as it did.
+        candidates = {memory.id: memory for memory in self.repository.get_memories(scope, sorted(ids))}
         for memory_id in ids:
-            memory = self.repository.get_memory(scope, memory_id)
+            memory = candidates.get(memory_id) or self.repository.get_memory(scope, memory_id)
             if is_marker(memory):
                 # C1: a marker is never a search result, so it must not consume a rank position
                 # or a result slot either.
