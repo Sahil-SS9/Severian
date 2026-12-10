@@ -28,7 +28,12 @@ def rerank_model() -> str | None:
     return name or None
 
 
-def _positive_int(name: str) -> int | None:
+def positive_int_env(name: str) -> int | None:
+    """A whole number of at least 1 from the environment variable ``name``; None when unset or invalid.
+
+    A value that is not a whole number, or is below 1, is logged with the switch name and ignored, so the caller's
+    default applies.
+    """
     raw = os.environ.get(name, "").strip()
     try:
         value = int(raw)
@@ -44,12 +49,12 @@ def _positive_int(name: str) -> int | None:
 
 def rerank_pool() -> int:
     """``SEVERIAN_RERANK_POOL``: how many top candidates are re-scored (default ``RERANK_POOL``)."""
-    return _positive_int("SEVERIAN_RERANK_POOL") or RERANK_POOL
+    return positive_int_env("SEVERIAN_RERANK_POOL") or RERANK_POOL
 
 
 def rerank_max_tokens() -> int | None:
     """``SEVERIAN_RERANK_MAX_TOKENS``: cut each candidate to this many model tokens (None = the model's own limit)."""
-    return _positive_int("SEVERIAN_RERANK_MAX_TOKENS")
+    return positive_int_env("SEVERIAN_RERANK_MAX_TOKENS")
 
 
 def reranked(

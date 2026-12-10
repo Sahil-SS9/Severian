@@ -29,6 +29,9 @@ variables; see the Configuration table in the [README](README.md).
   upgraded.
 
 ### Fixed
+- **The whole-number environment reader has a public name.** `application/rerank.py` exposes `positive_int_env`
+  (the same reader the reranker already used); the embedding sidecar's daemon and memory guard use it instead of
+  importing a private helper across modules, and a gate test fails if any module imports a private name from `rerank`.
 - **A bare `pytest`, and CI, now run every test in the tree.** `pyproject.toml` lists the test folders by hand and four
   locations were missing: `tests/infrastructure`, `tests/ci`, `tests/examples` and
   `tests/test_extraction_warning_regression.py`. That is 55 tests that were skipped by default (they pass at 0.6.7; CI

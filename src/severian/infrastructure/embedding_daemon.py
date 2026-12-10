@@ -23,7 +23,7 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any
 
-from severian.application.rerank import _positive_int, load_reranker, rerank_max_tokens, rerank_model
+from severian.application.rerank import load_reranker, positive_int_env, rerank_max_tokens, rerank_model
 from severian.infrastructure.qwen_embedding import QWEN_DIMENSION, QwenEmbedding
 from severian.infrastructure.remote_qwen_embedding import RERANK_REQUEST_BYTES
 from severian.infrastructure.sidecar_guard import (
@@ -345,7 +345,7 @@ def sidecar_max_tokens() -> int | None:
     A text longer than the bound gets a different vector from the one the model's own limit gives, so set it before
     indexing, not after.
     """
-    return _positive_int(MAX_TOKENS_ENV)
+    return positive_int_env(MAX_TOKENS_ENV)
 
 
 def _default_embedding() -> QwenEmbedding:

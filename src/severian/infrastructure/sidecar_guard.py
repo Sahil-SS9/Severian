@@ -21,7 +21,7 @@ from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
-from severian.application.rerank import _positive_int
+from severian.application.rerank import positive_int_env
 
 _LOG = logging.getLogger(__name__)
 _MIB = 1024 * 1024
@@ -43,7 +43,7 @@ def valid_caller_label(value: object) -> bool:
 
 def gpu_ceiling_mib() -> int | None:
     """``SEVERIAN_SIDECAR_GPU_MIB``: the process's GPU memory ceiling in MiB; None (no guard) when unset or invalid."""
-    return _positive_int(GPU_CEILING_ENV)
+    return positive_int_env(GPU_CEILING_ENV)
 
 
 def cuda_device_index(device: str | None) -> int | None:
