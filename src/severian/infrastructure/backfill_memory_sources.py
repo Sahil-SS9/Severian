@@ -18,13 +18,18 @@ def _repository() -> object:
     if dsn:
         from severian.infrastructure.postgresql import PostgreSQLBackend
 
-        return PostgreSQLBackend(dsn=dsn)
+        backend = PostgreSQLBackend(dsn=dsn)
+        backend.initialize()
+        return backend
     from severian.infrastructure.sqlite import SQLiteRepository
 
     storage = os.environ.get("SEVERIAN_STORAGE", "").strip()
     root = Path(storage) if storage else Path.home() / ".hermes" / "severian"
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return SQLiteRepository(root / "severian.db")
+    repository = SQLiteRepository(root / "severian.db")
+    # Idempotent DDL: a store written before R-7 does not have the tables yet.
+    repository.initialize()
+    return repository
 
 
 def main(argv: list[str] | None = None) -> int:

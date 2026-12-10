@@ -137,6 +137,12 @@ _REPLACED_BY_INDEX = (
     "CREATE INDEX IF NOT EXISTS ix_records_replaced_by ON records "
     "(json_extract(payload, '$.replaced_by_id'))"
 )
+_MEMORY_SOURCES_MARKER_DDL = """
+CREATE TABLE IF NOT EXISTS memory_sources_state (
+    completed_at TEXT NOT NULL
+)
+"""
+
 _MEMORY_SOURCES_INSERT = text(
     """
 INSERT OR REPLACE INTO memory_sources
@@ -225,6 +231,7 @@ class SQLiteRepository(TaskNoteStore):
             connection.exec_driver_sql("PRAGMA busy_timeout=30000")
             # R-7: the turn→memory index and R-22's expression index, both additive.
             connection.exec_driver_sql(_MEMORY_SOURCES_DDL)
+            connection.exec_driver_sql(_MEMORY_SOURCES_MARKER_DDL)
             for statement in _MEMORY_SOURCES_INDEXES:
                 connection.exec_driver_sql(statement)
             connection.exec_driver_sql(_REPLACED_BY_INDEX)
@@ -1680,13 +1687,26 @@ class SQLiteRepository(TaskNoteStore):
             for memory in {memory.id: memory for memory in missing.values()}.values():
                 self._insert_source_rows(connection, memory)
                 written += 1
+            # The marker says "every memory that existed when this ran is linked". It is written in the
+            # same transaction as the last chunk, so an interrupted apply leaves it absent and the fill
+            # keeps using its old read (R-7).
+            connection.execute(text("DELETE FROM memory_sources_state"))
+            connection.execute(text("INSERT INTO memory_sources_state (completed_at) VALUES (:at)"),
+                               {"at": datetime.now(UTC).isoformat()})
         return {"memories": len(memories), "links": len(wanted), "missing": len(missing), "written": written}
 
     def clear_memory_sources(self) -> int:
         """Delete every turn→memory link: the documented way back to the pre-R-7 state (R-7)."""
         with self.engine.begin() as connection:
             deleted = connection.execute(text("DELETE FROM memory_sources")).rowcount
+            connection.execute(text("DELETE FROM memory_sources_state"))
         return int(deleted or 0)
+
+    def memory_sources_complete(self) -> bool:
+        """True when a successful backfill has certified the index complete (R-7)."""
+        with self.engine.connect() as connection:
+            row = connection.execute(text("SELECT COUNT(*) FROM memory_sources_state")).fetchone()
+        return bool(row is not None and int(row[0]) > 0)
 
     def list_memories_history(self, scope: Scope) -> list[Memory]:
         """List ALL memories in scope, including superseded revisions."""

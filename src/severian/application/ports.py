@@ -274,6 +274,10 @@ class ScopedCanonicalPort(Protocol):
         """Create the missing turn→memory links; a dry run (``apply=False``) writes nothing (R-7)."""
         ...
 
+    def memory_sources_complete(self) -> bool:
+        """True when a successful backfill has certified the turn index complete (R-7)."""
+        ...
+
     def clear_memory_sources(self) -> int:
         """Delete every turn→memory link: the way back to the pre-R-7 state (R-7)."""
         ...

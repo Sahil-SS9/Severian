@@ -110,6 +110,14 @@ variables; see the Configuration table in the [README](README.md).
   `publish_derivation`) create memories without going through `add_memory`, so the links for derived
   memories were missing until a test that fills context from a conversation caught it. The links land in
   the same transaction as the memory on every path.
+- **The fill reads memories through the turn index, keeping its window exactly.** The window, its
+  ordering and the turns it selects are the existing ones: the index answers only "which memories belong
+  to these exact turns", which is where the second scan was. It is used only once a backfill has
+  certified itself complete — the marker is written in the last backfill transaction and cleared by
+  `--rollback` — and the old read answers whenever the marker is absent or the index comes back empty, so
+  a partial, rolled-back or empty index can never change what the fill appends. On q20 the neighbour
+  stage falls from 7.03 s to 1.88 s (0.27 of base, 9.8% of the base pass against a 10% bar) and the
+  assembled block gets cheaper with it (9.40 s to 4.24 s).
 
 ## [0.6.7] - 2026-12-06
 

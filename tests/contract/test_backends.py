@@ -264,6 +264,10 @@ class _FakeRepository:
         # The fake builds its links on write and keeps no separate table: nothing to backfill.
         return {"memories": 0, "links": 0, "missing": 0, "written": 0}
 
+    def memory_sources_complete(self) -> bool:
+        # The fake links on write and has no separate table: nothing to backfill, so never complete.
+        return False
+
     def clear_memory_sources(self) -> int:
         return 0
 

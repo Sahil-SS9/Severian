@@ -219,6 +219,12 @@ _MEMORY_SOURCES_INDEXES = (
 _REPLACED_BY_INDEX = (
     "CREATE INDEX IF NOT EXISTS ix_records_replaced_by ON records ((payload->>'replaced_by_id'))"
 )
+_MEMORY_SOURCES_MARKER_DDL = """
+CREATE TABLE IF NOT EXISTS memory_sources_state (
+    completed_at VARCHAR NOT NULL
+)
+"""
+
 _MEMORY_SOURCES_INSERT = """
 INSERT INTO memory_sources
     (tenant_id, profile_id, collection_id, agent_id, session_id, memory_id, observation_id, source_session)
@@ -253,6 +259,7 @@ class PostgreSQLBackend(TaskNoteStore):
             connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_records_collection ON records (collection_id)")
             # R-7: the turn→memory index and R-22's expression index, both additive.
             connection.exec_driver_sql(_MEMORY_SOURCES_DDL)
+            connection.exec_driver_sql(_MEMORY_SOURCES_MARKER_DDL)
             for statement in _MEMORY_SOURCES_INDEXES:
                 connection.exec_driver_sql(statement)
             connection.exec_driver_sql(_REPLACED_BY_INDEX)
@@ -1808,13 +1815,26 @@ class PostgreSQLBackend(TaskNoteStore):
             for memory in {memory.id: memory for memory in missing.values()}.values():
                 self._insert_source_rows(connection, memory)
                 written += 1
+            # The completeness marker, in the same transaction as the last chunk (R-7).
+            connection.execute(sa_text("DELETE FROM memory_sources_state"))
+            connection.execute(
+                sa_text("INSERT INTO memory_sources_state (completed_at) VALUES (:at)"),
+                {"at": datetime.now(UTC).isoformat()},
+            )
         return {"memories": len(memories), "links": len(wanted), "missing": len(missing), "written": written}
 
     def clear_memory_sources(self) -> int:
         """Delete every turn→memory link: the documented way back to the pre-R-7 state (R-7)."""
         with self.engine.begin() as connection:
             deleted = connection.execute(sa_text("DELETE FROM memory_sources")).rowcount
+            connection.execute(sa_text("DELETE FROM memory_sources_state"))
         return int(deleted or 0)
+
+    def memory_sources_complete(self) -> bool:
+        """True when a successful backfill has certified the index complete (R-7)."""
+        with self.engine.connect() as connection:
+            count = connection.execute(sa_text("SELECT COUNT(*) FROM memory_sources_state")).scalar()
+        return bool(count is not None and int(count) > 0)
 
     def list_memories_history(self, scope: Scope) -> list[Memory]:
         """List ALL memories in scope, including superseded revisions."""
