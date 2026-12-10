@@ -25,7 +25,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from severian.application.message_units import MESSAGE_UNIT_KIND, message_units_enabled
 from severian.application.ports import CanonicalRepository
-from severian.application.retrieval import recall_stage
+from severian.application.retrieval import recall_stage, stop_recall_on_deadline
 from severian.domain.hits import VectorHit
 from severian.domain.models import Memory, Scope
 from severian.infrastructure.embedding_metadata import (
@@ -321,8 +321,13 @@ class PGVectorIndex:
             .limit(limit)
         )
         with self.engine.connect() as connection:
-            rows = connection.execute(stmt).mappings()
-            return [VectorHit(memory_id=row["memory_id"], score=float(row["score"])) for row in rows]
+            try:
+                rows = connection.execute(stmt).mappings().all()
+            except Exception as error:
+                if not stop_recall_on_deadline(error, "vectors"):
+                    raise
+                rows = []
+        return [VectorHit(memory_id=row["memory_id"], score=float(row["score"])) for row in rows]
 
     def scope_state(self, scope: Scope) -> dict[str, tuple[str, str]]:
         """``memory_id -> (content, kind)`` of every vector row in this scope (no vectors are read)."""

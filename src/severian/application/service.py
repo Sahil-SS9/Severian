@@ -54,6 +54,7 @@ from severian.application.retrieval import (
     RetrievalService,
     active_recall,
     recall_stage,
+    stop_recall_on_deadline,
 )
 from severian.application.statements import assess_truth, drop_replaced
 from severian.application.truthresolution import truth_resolution_enabled
@@ -646,18 +647,23 @@ class MemoryService:
         window = None
         if self._event_time and query.strip() not in {"", "*"}:
             window = query_window(query, as_of_moment or datetime.now(UTC))
-        pool = self._retrieval.search(
-            scope,
-            query,
-            as_of=as_of_moment,
-            window=window,
-            limit=max(min(limit * 3, limit + 50), self._rerank_pool if self._reranker else 0),
-            min_vector_score=min_vector_score,
-            min_fused_score=min_fused_score,
-            min_coverage=min_coverage,
-            salience_weight=salience_weight,
-            salience_halflife_h=salience_halflife_h,
-        )
+        try:
+            pool = self._retrieval.search(
+                scope,
+                query,
+                as_of=as_of_moment,
+                window=window,
+                limit=max(min(limit * 3, limit + 50), self._rerank_pool if self._reranker else 0),
+                min_vector_score=min_vector_score,
+                min_fused_score=min_fused_score,
+                min_coverage=min_coverage,
+                salience_weight=salience_weight,
+                salience_halflife_h=salience_halflife_h,
+            )
+        except Exception as error:
+            if not stop_recall_on_deadline(error, "vectors"):
+                raise
+            return []
         if self._reranker is not None and query.strip() not in {"", "*"}:
             with recall_stage("rerank"):
                 pool = reranked(
@@ -675,7 +681,12 @@ class MemoryService:
         if self._truth_resolution:
             if view == "now" and asks_about_past(query):
                 view = "history"
-            pool, closed_labels = self._apply_closures(scope, pool, view=view, as_of=as_of_moment)
+            try:
+                pool, closed_labels = self._apply_closures(scope, pool, view=view, as_of=as_of_moment)
+            except Exception as error:
+                if not stop_recall_on_deadline(error, "neighbours"):
+                    raise
+                return []
         if self._truth_state or view != "now":
             results, labels = self._truth_view(pool, view=view, limit=limit)
         else:

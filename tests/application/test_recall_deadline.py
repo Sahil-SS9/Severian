@@ -340,3 +340,56 @@ def test_postgres_is_untouched_without_a_deadline() -> None:
         remaining = connection.execute(text("SHOW statement_timeout")).scalar()
     assert remaining in {"0", "0ms"}, f"a timeout was set with no deadline: {remaining!r}"
     backend.close()
+
+
+@pytest.mark.skipif(not PG_DSN, reason="SEVERIAN_PG_DSN not set; skipping the live PostgreSQL stop test")
+def test_postgres_returns_what_it_has_instead_of_raising() -> None:
+    """A cancelled statement is the recall's stop, not an error handed to the caller (LA-K2).
+
+    The server cancels a statement whose ``statement_timeout`` fired. That is the recall stopping, so the
+    vector index returns what it has and the clock records why; only a caller that drives the engine
+    itself sees the driver's error.
+    """
+    from uuid import uuid4
+
+    from severian.infrastructure.pgvector_index import PGVectorIndex
+
+    suffix = uuid4().hex[:8]
+    scope = Scope(
+        tenant_id=f"t-k2-{suffix}",
+        profile_id="p1",
+        collection_id=f"c-k2-{suffix}",
+        agent_id="a1",
+        session_id="shared",
+    )
+    index = PGVectorIndex(dsn=PG_DSN, embedding=HashEmbedding(), table_name=f"la_k2_{suffix}")
+    index.initialize()
+    try:
+        for number in range(2000):
+            index.upsert(
+                Memory(
+                    scope=scope,
+                    kind="fact",
+                    content=f"memory {number} alpha beta gamma delta {number % 97}",
+                    source_observation_ids=[f"o-{suffix}-{number}"],
+                    model_id="local/test-model",
+                    prompt_version="prompt-v1",
+                    confidence=0.9,
+                )
+            )
+        assert index.search(scope, "alpha gamma", limit=20), "the fixture must return hits with no deadline"
+        outcomes = []
+        for _ in range(5):
+            clock = RecallClock(deadline_ms=1)
+            time.sleep(0.01)  # the deadline is spent before the statement starts
+            with recall_clock(clock):
+                hits = index.search(scope, "alpha gamma", limit=20)
+            outcomes.append((hits, clock.record()))
+        assert all(isinstance(hits, list) for hits, _record in outcomes), "the recall raised instead of returning"
+        cancelled = [record for _hits, record in outcomes if record["stopped"]]
+        assert cancelled, "no attempt was cancelled: the fixture is too small to outrun the deadline"
+        for record in cancelled:
+            assert record["reason"], "the stop must carry a reason"
+            assert record["stopped_stage"], "the stop must name the stage"
+    finally:
+        index.reset()

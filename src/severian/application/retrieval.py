@@ -201,6 +201,38 @@ def recall_stage(name: str) -> Iterator[None]:
         yield
 
 
+#: What a server says when it cancels a statement whose deadline fired.
+DEADLINE_CANCELLATION_MARKERS = (
+    "statement timeout",
+    "canceling statement",
+    "cancelling statement",
+    "cancelled",
+    "canceled",
+)
+
+
+def stop_recall_on_deadline(error: BaseException, stage: str) -> bool:
+    """True when this error is the recall deadline's own statement cancellation (LA-K2).
+
+    PostgreSQL enforces the deadline with ``statement_timeout``, so the server cancels the statement and
+    the driver raises. That is the recall stopping, not a fault: the stop is recorded on the clock, with
+    the stage that was running and the reason, and the caller returns what it has. Anything else is
+    re-raised untouched — only an error that arrives while the clock has expired, and that says the
+    statement was cancelled, is treated as the deadline's.
+    """
+    clock = active_recall()
+    if clock is None or not clock.expired():
+        return False
+    text = f"{error}".casefold()
+    if not any(marker in text for marker in DEADLINE_CANCELLATION_MARKERS):
+        return False
+    clock.stop(
+        stage,
+        f"statement stopped by the server: recall deadline of {clock.deadline_ms} ms passed in the {stage} stage",
+    )
+    return True
+
+
 @dataclass(frozen=True)
 class SearchTuning:
     """Step 2 search knobs. The defaults reproduce the pre-tuning behaviour exactly.

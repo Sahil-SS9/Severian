@@ -38,6 +38,11 @@ variables; see the Configuration table in the [README](README.md).
   handler, aborted statements nobody had bounded, and could wedge both threads inside sqlite3. A bounded
   statement now runs on a connection of its own, opened for it and closed after it. With no deadline
   nothing changes: the shared connection is used and no handler is ever installed.
+- **A recall whose statement the server cancelled returns what it has instead of raising.** On
+  PostgreSQL the deadline is enforced with `statement_timeout`, so the statement comes back cancelled and
+  the driver raises; the recall handed that error to the caller. It is the recall stopping, not a fault:
+  the stop is now recorded on the clock with the stage and the reason, and the recall returns what it has.
+  Only a caller that drives the engine itself still sees the driver's error.
 
 ## [0.6.7] - 2026-12-06
 
