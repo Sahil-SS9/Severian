@@ -188,9 +188,9 @@ def _build_sqlite(
     repository = SQLiteRepository(database)
     repository.initialize()
     lexical = FTS5Index(fts)
-    from severian.infrastructure.embedding_resolver import resolve_embedding
+    from severian.infrastructure.embedding_resolver import embedding_from_env
 
-    vector = LocalVectorIndex(vectors, embedding or resolve_embedding("hash"))
+    vector = LocalVectorIndex(vectors, embedding or embedding_from_env())
     bundle = _compose(repository=repository, lexical=lexical, vector=vector, gateway=gateway, backend="sqlite")
     bundle.stores = (Path(database), Path(fts), Path(vectors))
     return bundle
@@ -212,7 +212,8 @@ def _build_postgresql(
     repository = PostgreSQLBackend(dsn=dsn)
     repository.initialize()
     repository.verify_schema()  # P1-3: fail startup on schema mismatch
-    vector = PGVectorIndex(dsn, embedding)
+    from severian.infrastructure.embedding_resolver import embedding_from_env
+    vector = PGVectorIndex(dsn, embedding or embedding_from_env())
     vector.initialize()
     scratch = Path(tempfile.mkdtemp(prefix="severian-fts-"))
     lexical = FTS5Index(scratch / "severian.fts")
