@@ -30,9 +30,10 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from pathlib import Path
+from typing import Any, Protocol
 
 _log = logging.getLogger(__name__)
 
@@ -74,6 +75,12 @@ REFUSED_STATUSES = frozenset({400, 422})
 # loading (503 Loading model) and a broken proxy (502/504) say so with these; 409/429/500 stay "busy".
 DOWN_STATUSES = frozenset({502, 503, 504})
 PROBE_TIMEOUT_S = 3.0  # the endpoint check before a facts pass: a cheap GET, never a model call
+# R-3: SEVERIAN_FACTS_URLS names an ordered list of endpoints (a JSON list of {url, model[, key_file]}); the pass
+# falls over from one to the next. SEVERIAN_FACTS_URL alone is unchanged.
+FACTS_URLS_ENV = "SEVERIAN_FACTS_URLS"
+MAX_FACT_ENDPOINTS = 8
+KEY_PLACEHOLDER = "[key]"  # what an echoed API key is replaced with in a reason, a log or a kept reply
+_MIN_REDACTED_KEY_CHARS = 8  # a shorter value is not a key worth hiding, and replacing it would mangle text
 
 
 def user_facts_enabled(env: Mapping[str, str] | None = None) -> bool:
@@ -323,6 +330,9 @@ class Extraction:
     failed: dict[int, str] = field(default_factory=dict)
     retryable: frozenset[int] = frozenset()
     endpoint_down: bool = False
+    # R-3: which model served each message when a list of endpoints is in use (message number -> model name). Empty for
+    # a lone extractor, whose own ``model`` applies to every fact.
+    models: dict[int, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -397,6 +407,8 @@ class FactExtractor:
         probe: bool = True,
         probe_timeout: float = PROBE_TIMEOUT_S,
         thinking: str = "rescue",
+        key_file: str | None = None,
+        retry_transient: bool = True,
     ) -> None:
         if thinking not in THINKING_MODES:
             raise ValueError(f"thinking must be one of {', '.join(THINKING_MODES)}, not {thinking!r}")
@@ -406,6 +418,12 @@ class FactExtractor:
         self.probe_enabled = probe
         self.probe_timeout = probe_timeout
         self.thinking = thinking  # see THINKING_OFF: "rescue" (default), "on" (never off) or "off" (every call)
+        # R-3: a file holding this endpoint's API key (sent as a bearer token), read at each call so a rotated key is
+        # picked up. Only the path is kept here, never the key.
+        self.key_file = key_file
+        # R-3: a server fault or busy reply is retried once after a pause (today's behaviour). A member of a fallback
+        # list that is not the last turns this off: it is skipped at once and the next member is tried instead.
+        self.retry_transient = retry_transient
         self._extras: dict[str, Any] = dict(THINKING_OFF) if thinking == "off" else {}  # sent with every call
         self.rejected_extras: list[str] = []  # optional fields the endpoint refused, so the cost is paid once
         self._down_seen = False
@@ -432,10 +450,7 @@ class FactExtractor:
         return cls(
             values.get("SEVERIAN_FACTS_URL", DEFAULT_FACTS_URL),
             model=values.get("SEVERIAN_FACTS_MODEL", DEFAULT_FACTS_MODEL),
-            timeout=float(values.get("SEVERIAN_FACTS_TIMEOUT", "60")),
-            probe=values.get("SEVERIAN_FACTS_PROBE", "").strip().lower() not in _FALSE,
-            probe_timeout=float(values.get("SEVERIAN_FACTS_PROBE_TIMEOUT", str(PROBE_TIMEOUT_S))),
-            thinking=thinking_mode(values.get("SEVERIAN_FACTS_THINKING", "")),
+            **_shared_options(values),
         )
 
     def probe(self) -> EndpointStatus:
@@ -463,17 +478,40 @@ class FactExtractor:
             reasons.append(f"{route}: {reason}")
         return EndpointStatus("unknown", "; ".join(reasons))
 
+    def _key(self) -> str | None:
+        """The API key in ``key_file``, read now (so a rotated key is picked up); None when no key file is set.
+
+        A file that cannot be read, or is empty, is a server "away" for this call: nothing is sent without its key.
+        The reason names the failure's type, never the file's contents.
+        """
+        if self.key_file is None:
+            return None
+        try:
+            key = Path(self.key_file).read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError) as exc:
+            raise FactCallError(
+                f"the API key file could not be read ({type(exc).__name__})", transient=True, down=True
+            ) from exc
+        if not key:
+            raise FactCallError("the API key file is empty", transient=True, down=True)
+        return key
+
     def _check(self, route: str) -> tuple[str, str]:
-        request = urllib.request.Request(route, method="GET")  # noqa: S310 - operator-configured local URL
+        try:
+            key = self._key()
+        except FactCallError as error:
+            return "down", error.reason
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
+        request = urllib.request.Request(route, method="GET", headers=headers)  # noqa: S310 - operator-set URL
         try:
             with self._open(request, timeout=self.probe_timeout) as response:
                 return "up", f"HTTP {getattr(response, 'status', 200)}"
         except urllib.error.HTTPError as exc:
             if exc.code >= 500:
-                return "down", f"{exc} {_error_body(exc)[:_DESCRIBED_REPLY_CHARS]}".strip()
-            return "unknown", str(exc)
+                return "down", _scrub(f"{exc} {_error_body(exc)[:_DESCRIBED_REPLY_CHARS]}".strip(), key)
+            return "unknown", _scrub(str(exc), key)
         except (OSError, http.client.HTTPException, ValueError) as exc:  # refused, reset, timed out, bad URL
-            return "down", str(exc) or type(exc).__name__
+            return "down", _scrub(str(exc) or type(exc).__name__, key)
 
     def extract(self, messages: list[str]) -> Extraction:
         """Facts per message number (1-based, in the order given), and the messages given up on.
@@ -516,6 +554,9 @@ class FactExtractor:
         except FactCallError as first:
             if top:
                 self.first_failures += 1
+            if first.transient and not self.retry_transient:  # R-3: not the last endpoint of a list: skip it at once
+                self._split_or_give_up(messages, offset, facts, failed, retryable, first)
+                return
             if not (top or first.transient):  # inside a split: only a server fault earns a retry
                 self._split_or_give_up(messages, offset, facts, failed, retryable, first)
                 return
@@ -707,8 +748,12 @@ class FactExtractor:
         )
 
     def _post(self, fields: dict[str, Any]) -> dict[str, Any]:
+        key = self._key()
+        headers = {"Content-Type": "application/json"}
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
         request = urllib.request.Request(  # noqa: S310 - operator-configured local URL
-            self.url, data=json.dumps(fields).encode(), headers={"Content-Type": "application/json"}, method="POST"
+            self.url, data=json.dumps(fields).encode(), headers=headers, method="POST"
         )
         try:
             with self._open(request, timeout=self.timeout) as response:
@@ -717,11 +762,223 @@ class FactExtractor:
             # 409 = the gateway is still serving an identical request (our timed-out first try): busy, not bad.
             transient = exc.code >= 500 or exc.code in (409, 429)
             raise FactCallError(
-                str(exc), reply=_error_body(exc), transient=transient, down=exc.code in DOWN_STATUSES, status=exc.code
+                _scrub(str(exc), key),
+                reply=_scrub(_error_body(exc), key),
+                transient=transient,
+                down=exc.code in DOWN_STATUSES,
+                status=exc.code,
             ) from exc
         except (OSError, http.client.HTTPException) as exc:  # refused, reset or timed out: the server is away
-            raise FactCallError(str(exc) or type(exc).__name__, transient=True, down=True) from exc
+            raise FactCallError(_scrub(str(exc) or type(exc).__name__, key), transient=True, down=True) from exc
         return payload
+
+
+def _scrub(text: str, key: str | None) -> str:
+    """``text`` with the API key replaced, in case a server echoes the request it was sent in its reply."""
+    return text.replace(key, KEY_PLACEHOLDER) if key and len(key) >= _MIN_REDACTED_KEY_CHARS else text
+
+
+def _shared_options(values: Mapping[str, str]) -> dict[str, Any]:
+    """The settings every endpoint shares: timeout, the check before a pass, and thinking."""
+    return {
+        "timeout": float(values.get("SEVERIAN_FACTS_TIMEOUT", "60")),
+        "probe": values.get("SEVERIAN_FACTS_PROBE", "").strip().lower() not in _FALSE,
+        "probe_timeout": float(values.get("SEVERIAN_FACTS_PROBE_TIMEOUT", str(PROBE_TIMEOUT_S))),
+        "thinking": thinking_mode(values.get("SEVERIAN_FACTS_THINKING", "")),
+    }
+
+
+# -- R-3: an ordered list of endpoints ---------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FactEndpoint:
+    """One entry of ``SEVERIAN_FACTS_URLS``: where to call, which model to ask for, and where its key is kept."""
+
+    url: str
+    model: str
+    key_file: str | None = None
+
+
+_ENDPOINT_FIELDS = frozenset({"url", "model", "key_file"})
+
+
+def parse_fact_endpoints(raw: str) -> list[FactEndpoint]:
+    """The endpoints ``SEVERIAN_FACTS_URLS`` names, in order. Raises ``ValueError`` (naming the problem, never echoing
+    a value) when the setting is not a usable list.
+
+    A JSON list of objects: ``[{"url": "http://127.0.0.1:8091/v1/chat/completions", "model": "active:aux"},
+    {"url": "https://host/v1/chat/completions", "model": "name", "key_file": "/absolute/path/to/key"}]``. A key is
+    read from its file, never taken from the setting itself, so an inline key is refused as an unknown field.
+    """
+    try:
+        items = json.loads(raw)
+    except ValueError:
+        raise ValueError("it is not valid JSON") from None
+    if not isinstance(items, list) or not items:
+        raise ValueError("it must be a non-empty JSON list of objects with a url and a model")
+    if len(items) > MAX_FACT_ENDPOINTS:
+        raise ValueError(f"it names more than {MAX_FACT_ENDPOINTS} endpoints")
+    endpoints: list[FactEndpoint] = []
+    for number, item in enumerate(items, 1):
+        if not isinstance(item, dict):
+            raise ValueError(f"entry {number} is not an object")
+        unknown = sorted(str(name) for name in item if name not in _ENDPOINT_FIELDS)
+        if unknown:
+            raise ValueError(f"entry {number} has fields it does not accept: {', '.join(unknown)}")
+        url, model, key_file = item.get("url"), item.get("model"), item.get("key_file")
+        if not isinstance(url, str) or not url.strip().startswith(("http://", "https://")):
+            raise ValueError(f"entry {number}: url must be an http:// or https:// address")
+        if not isinstance(model, str) or not model.strip():
+            raise ValueError(f"entry {number}: model must be a non-empty name")
+        if key_file is not None and (not isinstance(key_file, str) or not os.path.isabs(key_file)):
+            raise ValueError(f"entry {number}: key_file must be an absolute path")
+        endpoints.append(FactEndpoint(url.strip(), model.strip(), key_file))
+    return endpoints
+
+
+class FactMember(Protocol):
+    """What a fallback list needs from each endpoint: a model name, a call and a check."""
+
+    model: str
+
+    def extract(self, messages: list[str]) -> Extraction: ...
+
+    def probe(self) -> EndpointStatus: ...
+
+
+class FactExtractorChain:
+    """Extracts user facts through an ordered list of endpoints, falling over to the next when one is away or busy.
+
+    The first member is preferred. A member that is down or saturated is skipped at once: no pause, no second call.
+    Only the last member keeps today's one retry after a pause. A member found away (by the check before the pass, or
+    by a call during it) is not asked again until the next check; one that is only busy is asked again for the next
+    batch. An unreadable reply is a model problem, not an availability one: it is not handed on. A message that no
+    member could serve comes back retryable, with the same meaning as for a lone extractor: ``endpoint_down`` when
+    every member was away (jobs wait, no attempt spent), the busy backoff when at least one was only busy.
+    """
+
+    def __init__(self, members: Sequence[FactMember]) -> None:
+        if not members:
+            raise ValueError("a fact extractor chain needs at least one member")
+        self.members = list(members)
+        for member in self.members[:-1]:
+            if isinstance(member, FactExtractor):
+                member.retry_transient = False
+        self.model = str(self.members[0].model)  # what a fact with no named model is recorded as
+        self._away: set[int] = set()
+        self._states = ["unchecked"] * len(self.members)
+
+    @property
+    def calls(self) -> int:
+        return sum(int(getattr(member, "calls", 0)) for member in self.members)
+
+    @property
+    def failures(self) -> int:
+        return sum(int(getattr(member, "failures", 0)) for member in self.members)
+
+    def member_states(self) -> list[tuple[str, str]]:
+        """Each member's model and what the last check (or a call since) found: up, down, unknown or unchecked."""
+        return [(str(member.model), state) for member, state in zip(self.members, self._states, strict=True)]
+
+    def probe(self) -> EndpointStatus:
+        """Check every member once, cheaply (no model is called), and remember which are away for this pass.
+
+        ``up`` when any member is up, else ``unknown`` or ``unchecked`` when some member cannot say, else ``down``.
+        """
+        self._away = set()
+        parts: list[str] = []
+        for index, member in enumerate(self.members):
+            try:
+                status = member.probe()
+            except Exception:  # noqa: BLE001 - the check is a saving, never a reason to stop the pass
+                status = EndpointStatus("unknown", "the check raised")
+            self._states[index] = status.state
+            if status.down:
+                self._away.add(index)
+            parts.append(f"{member.model}: {status.state}" + (f" ({status.reason})" if status.reason else ""))
+        states = set(self._states)
+        state = next((s for s in ("up", "unknown", "unchecked") if s in states), "down")
+        return EndpointStatus(state, "; ".join(parts))
+
+    def extract(self, messages: list[str]) -> Extraction:
+        """Facts per message number, from the first member that can serve each message. Never raises."""
+        if not messages:
+            return Extraction()
+        facts: dict[int, list[str]] = {}
+        failed: dict[int, str] = {}
+        models: dict[int, str] = {}
+        reasons: dict[int, str] = {}
+        remaining = list(range(1, len(messages) + 1))
+        busy_seen = False
+        for index, member in enumerate(self.members):
+            if not remaining:
+                break
+            if index in self._away:
+                continue
+            name = str(member.model)
+            try:
+                got = member.extract([messages[number - 1] for number in remaining])
+            except Exception as error:  # noqa: BLE001 - facts are optional; the contract is that this never raises
+                _log.warning("fact extraction raised %s; giving up %d messages", type(error).__name__, len(remaining))
+                failed.update({number: f"fact extraction raised {type(error).__name__}" for number in remaining})
+                remaining = []
+                break
+            still: list[int] = []
+            for position, number in enumerate(remaining, 1):
+                if position in got.failed:
+                    if position in got.retryable:
+                        still.append(number)
+                        reasons[number] = f"{name}: {got.failed[position]}"
+                    else:
+                        failed[number] = got.failed[position]
+                    continue
+                if position in got.facts:
+                    facts[number] = got.facts[position]
+                models[number] = got.models.get(position) or name
+            if still and got.endpoint_down:
+                self._away.add(index)
+                self._states[index] = "down"
+            elif still:
+                busy_seen = True
+            remaining = still
+        for number in remaining:
+            failed[number] = reasons.get(number, "no fact endpoint is available")
+        return Extraction(
+            facts=dict(sorted(facts.items())),
+            failed=dict(sorted(failed.items())),
+            retryable=frozenset(remaining),
+            endpoint_down=bool(remaining) and not busy_seen,
+            models=dict(sorted(models.items())),
+        )
+
+
+def fact_chain_from_env(env: Mapping[str, str] | None = None) -> FactExtractorChain | None:
+    """The list in ``SEVERIAN_FACTS_URLS`` as a chain, or None when it is unset, blank or not usable.
+
+    A list that is set but not usable is logged and ignored (facts are an extra: a typo must not stop saving); the log
+    line names the problem, never a value. The caller then uses the single endpoint of ``SEVERIAN_FACTS_URL``.
+    """
+    values = os.environ if env is None else env
+    raw = values.get(FACTS_URLS_ENV, "")
+    if not raw.strip():
+        return None
+    try:
+        endpoints = parse_fact_endpoints(raw)
+    except ValueError as error:
+        _log.warning("%s is not usable (%s); using SEVERIAN_FACTS_URL instead", FACTS_URLS_ENV, error)
+        return None
+    shared = _shared_options(values)
+    return FactExtractorChain(
+        [FactExtractor(item.url, model=item.model, key_file=item.key_file, **shared) for item in endpoints]
+    )
+
+
+def fact_extractor_from_env(env: Mapping[str, str] | None = None) -> FactExtractor | FactExtractorChain:
+    """The fact model for the background pass: the list when ``SEVERIAN_FACTS_URLS`` is set and usable, else the
+    single endpoint of ``SEVERIAN_FACTS_URL`` exactly as before."""
+    chain = fact_chain_from_env(env)
+    return chain if chain is not None else FactExtractor.from_env(env)
 
 
 def _error_body(error: urllib.error.HTTPError) -> str:

@@ -42,10 +42,14 @@ class QwenEmbedding:
         *,
         revision: str = QWEN_REVISION,
         device: str | None = None,
+        max_tokens: int | None = None,
     ) -> None:
         self.model_name = model_name
         self.revision = revision
         self.device = device
+        # R-1: cut every text to this many model tokens (the sidecar's SEVERIAN_SIDECAR_MAX_TOKENS). None keeps the
+        # model's own limit. A bound shorter than the limit gives long texts different vectors, so it is opt-in.
+        self.max_tokens = max_tokens
         self.dimension = QWEN_DIMENSION
         self.prompt_contract = QWEN_RETRIEVAL_PROMPT
         self._model: Any | None = None
@@ -77,7 +81,9 @@ class QwenEmbedding:
                 kwargs["local_files_only"] = True
             if self.device is not None:
                 kwargs["device"] = self.device
-            self._model = SentenceTransformer(self.model_name, **kwargs)
+            model = SentenceTransformer(self.model_name, **kwargs)
+            self._apply_token_bound(model)
+            self._model = model
             logger.info("Qwen embeddings loaded (dim=%s, revision=%s)", self.dimension, self.revision[:12])
             return True
         except Exception as exc:  # pragma: no cover - dependency/cache dependent
@@ -87,6 +93,14 @@ class QwenEmbedding:
                 )
                 self._announced_failure = True
             return False
+
+    def _apply_token_bound(self, model: Any) -> None:
+        """Shorten the model's input limit to ``max_tokens``; never raise it."""
+        if self.max_tokens is None:
+            return
+        limit = getattr(model, "max_seq_length", None)
+        if isinstance(limit, int) and self.max_tokens < limit:
+            model.max_seq_length = self.max_tokens
 
     def _encode_contract(self, text: str, *, query: bool) -> list[float]:
         if self._model is None and not self.load():

@@ -33,9 +33,16 @@ from severian.application.rerank import load_reranker, rerank_device, rerank_max
 from severian.application.retrieval import ContextAssembler, RetrievalService
 from severian.application.service import BuildMemoryService, MemoryService
 from severian.application.truthresolution import TruthResolver, truth_resolution_enabled
-from severian.application.userfacts import FactExtractor, user_facts_enabled
+from severian.application.userfacts import FactExtractor, fact_chain_from_env, user_facts_enabled
 from severian.infrastructure.fts import FTS5Index
 from severian.infrastructure.vector import LocalVectorIndex
+
+
+def _fact_source() -> Any:
+    """The fact model for the background pass: ``SEVERIAN_FACTS_URLS`` (R-3) when set and usable, else the single
+    endpoint of ``SEVERIAN_FACTS_URL`` through ``FactExtractor.from_env``, exactly as before."""
+    chain = fact_chain_from_env()
+    return chain if chain is not None else FactExtractor.from_env()
 
 
 @dataclass
@@ -140,7 +147,7 @@ def _compose(
         extraction=extraction,
         cue_generator=CueGenerator.from_env().generate if anticipation_enabled() else None,
         # Round 2 idea 1: only the worker's background fact pass calls this model.
-        fact_extractor=FactExtractor.from_env() if user_facts_enabled() else None,
+        fact_extractor=_fact_source() if user_facts_enabled() else None,
         # Handoff 1: close the memories a newer fact replaces (SEVERIAN_TRUTH_RESOLUTION; off by default).
         truth_resolver=TruthResolver.from_env(repository) if truth_resolution_enabled() else None,
     )

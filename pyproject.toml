@@ -66,7 +66,7 @@ packages = ["src/severian"]
 include = ["src/severian", "tests", "README.md", "LICENSE", "CHANGELOG.md", "pyproject.toml", "uv.lock"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests/unit", "tests/contract", "tests/integration", "tests/application", "tests/api", "tests/sdk", "tests/cli", "tests/benchmarks", "tests/mcp", "tests/integrations", "tests/gates", "tests/auth", "tests/scripts"]
+testpaths = ["tests/unit", "tests/contract", "tests/integration", "tests/application", "tests/api", "tests/sdk", "tests/cli", "tests/benchmarks", "tests/mcp", "tests/integrations", "tests/gates", "tests/auth", "tests/scripts", "tests/infrastructure", "tests/ci", "tests/examples", "tests/test_extraction_warning_regression.py"]
 
 [tool.ruff]
 line-length = 120
@@ -97,6 +97,7 @@ packages = ["severian"]
 [[tool.mypy.overrides]]
 module = [
     "sentence_transformers", "sentence_transformers.*",
+    "torch", "torch.*",
     "onnxruntime", "onnxruntime.*",
     "numpy", "numpy.*",
     "severian_native",

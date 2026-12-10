@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from pathlib import Path
@@ -39,6 +40,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 from severian.application.anticipation import MAX_REMINDERS
 from severian.application.derivation import DerivationGateway
 from severian.application.eventtime import parse_time
+from severian.application.note_listing import InvalidCursorError, note_listing
 from severian.application.service import SEARCH_VIEWS, MemoryService
 from severian.domain.errors import ConflictError, NotFoundError
 from severian.domain.models import Scope, TaskNote
@@ -205,7 +207,8 @@ def _build_default_service_from_env() -> MemoryService:
             embedding=embedding,
         )
     # Keep the bundle reachable so shutdown() can release it.
-    provider_bundles.append(bundle)
+    with _provider_bundles_lock:
+        provider_bundles.append(bundle)
     return bundle.service
 
 
@@ -243,6 +246,10 @@ def _default_storage_root() -> Path:
 # Module-level registry of bundles created for zero-arg providers, so
 # shutdown() can close resources when the provider is torn down.
 provider_bundles: list[Any] = []
+# R-11: providers are closed from whichever thread the host shuts them down on. Every read or change of the list above
+# holds this lock, so two providers closing at once cannot shift each other's position (an IndexError, or the wrong
+# bundle forgotten, when each deleted a position found before the other's delete).
+_provider_bundles_lock = threading.Lock()
 
 
 class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
@@ -402,11 +409,16 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
             # Close the bundle that built this service. The registry
             # maps bundles in construction order; the service identity
             # disambiguates when several providers share a process.
-            for idx, bundle in enumerate(provider_bundles):
-                if bundle.service is self._service:
-                    bundle.close()
-                    del provider_bundles[idx]
-                    break
+            # The bundle is taken out of the registry under the lock and closed after it is released, so a slow
+            # close never holds up another provider's shutdown, and a second call finds nothing to close.
+            with _provider_bundles_lock:
+                mine = None
+                for idx, bundle in enumerate(provider_bundles):
+                    if bundle.service is self._service:
+                        mine = provider_bundles.pop(idx)
+                        break
+            if mine is not None:
+                mine.close()
 
     def teardown(self) -> None:
         """Compatibility alias for Hermes versions exposing ``teardown``."""
@@ -786,7 +798,9 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
                 "description": (
                     "Where you left off on a task, kept across chats and sessions. set: save the current state "
                     "of a task (replaces the previous note, which stays as history); get: read one task's "
-                    "latest state (include_history for earlier ones); list: all tracked tasks, newest first; "
+                    "latest state (include_history for earlier ones); list: the tracked tasks, newest first, 50 "
+                    "per page, each with its name, time and the first 200 characters (pass next_cursor as cursor "
+                    "for the next page; get returns a task's full text); "
                     "clear: stop tracking a task. Notes are working state, not facts: search never shows them."
                 ),
                 "parameters": schema(
@@ -796,6 +810,7 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
                         "state": {"type": "string", "minLength": 1, "maxLength": 20000},
                         "metadata": {"type": "object", "default": {}},
                         "include_history": {"type": "boolean", "default": False},
+                        "cursor": {"type": "string", "minLength": 1, "maxLength": 400},
                     },
                     ["action"],
                 ),
@@ -1006,15 +1021,23 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
     # -- internals --------------------------------------------------------
 
     def _task_progress(self, scope: Scope, arguments: dict[str, Any]) -> dict[str, Any]:
-        if set(arguments) - {*_SCOPE_DIMS, "action", "task", "state", "metadata", "include_history"}:
+        if set(arguments) - {*_SCOPE_DIMS, "action", "task", "state", "metadata", "include_history", "cursor"}:
             return {"error": "invalid arguments"}
         action = arguments.get("action")
         if action not in _TASK_ACTIONS:
             return {"error": "action must be one of set, get, list, clear"}
+        if "cursor" in arguments and action != "list":
+            return {"error": "invalid arguments"}
         if action in _TASK_WRITES and not self._writes_enabled:
             return {"error": "memory writes are disabled in this context"}
         if action == "list":
-            return {"tasks": [_note_entry(note) for note in self._service.list_task_notes(scope)]}
+            cursor = arguments.get("cursor")
+            if "cursor" in arguments and not isinstance(cursor, str):
+                return {"error": "invalid cursor"}
+            try:
+                return note_listing(self._service.list_task_notes(scope), cursor=cursor)
+            except InvalidCursorError:
+                return {"error": "invalid cursor"}
         task = arguments.get("task")
         if not isinstance(task, str) or not task.strip() or len(task) > 200:
             return {"error": "task must be a non-empty name (up to 200 characters)"}
