@@ -225,12 +225,14 @@ CREATE TABLE IF NOT EXISTS memory_sources_state (
 )
 """
 
-_MEMORY_SOURCES_INSERT = """
+_MEMORY_SOURCES_INSERT = sa_text(
+    """
 INSERT INTO memory_sources
     (tenant_id, profile_id, collection_id, agent_id, session_id, memory_id, observation_id, source_session)
 VALUES (:tenant_id, :profile_id, :collection_id, :agent_id, :session_id, :memory_id, :observation_id, :source_session)
 ON CONFLICT (memory_id, observation_id) DO UPDATE SET source_session = EXCLUDED.source_session
 """
+)
 
 
 class PostgreSQLBackend(TaskNoteStore):
@@ -1163,6 +1165,68 @@ class PostgreSQLBackend(TaskNoteStore):
             stored = Memory.model_validate(existing)
             return stored, self._audit_after_identity_hit(memory.scope, stored.id, audit)
 
+    def _insert_imported_links(
+        self,
+        connection: Connection,
+        incoming: list[dict[str, Any]],
+        existing: dict[str, Any],
+    ) -> None:
+        """Write the turn links for every memory an import added, in the import's transaction (LA-K13).
+
+        The conversation of a turn comes from the imported observation when the snapshot carries it, and
+        from the store's own record otherwise, so a restore into a populated store lands with the same
+        ``source_session`` values a normal write would have given it.
+        """
+
+        def payload_of(item: dict[str, Any]) -> dict[str, Any]:
+            payload = item["payload"]
+            record = payload if isinstance(payload, dict) else json.loads(payload)
+            return record or {}
+
+        def session_of(record: dict[str, Any]) -> str:
+            return str((record.get("source") or {}).get("session_id", "")).strip()
+
+        sessions = {
+            str(item["id"]): session_of(payload_of(item))
+            for item in incoming
+            if item["record_type"] == "observation"
+        }
+        imported = [
+            item for item in incoming if item["record_type"] == "memory" and item["id"] not in existing
+        ]
+        needed = sorted(
+            {
+                str(observation_id)
+                for item in imported
+                for observation_id in payload_of(item).get("source_observation_ids") or []
+            }
+            - set(sessions)
+        )
+        for start in range(0, len(needed), _GET_MANY_CHUNK):
+            chunk = needed[start : start + _GET_MANY_CHUNK]
+            for observation_id, payload in connection.execute(
+                select(records.c.id, records.c.payload).where(
+                    records.c.id.in_(chunk), records.c.record_type == "observation"
+                )
+            ).all():
+                record = payload if isinstance(payload, dict) else json.loads(payload)
+                sessions[str(observation_id)] = session_of(record or {})
+        for item in imported:
+            for observation_id in payload_of(item).get("source_observation_ids") or []:
+                connection.execute(
+                    _MEMORY_SOURCES_INSERT,
+                    {
+                        "tenant_id": item["tenant_id"],
+                        "profile_id": item["profile_id"],
+                        "collection_id": item["collection_id"],
+                        "agent_id": item["agent_id"],
+                        "session_id": item["session_id"],
+                        "memory_id": item["id"],
+                        "observation_id": str(observation_id),
+                        "source_session": sessions.get(str(observation_id), ""),
+                    },
+                )
+
     def _insert_source_rows(self, connection: Connection, memory: Memory) -> None:
         """Write this memory's turn→memory links, in the caller's transaction (R-7)."""
         observation_ids = [str(value) for value in memory.source_observation_ids]
@@ -1183,7 +1247,7 @@ class PostgreSQLBackend(TaskNoteStore):
         scope_values = memory.scope.model_dump()
         for observation_id in observation_ids:
             connection.execute(
-                sa_text(_MEMORY_SOURCES_INSERT),
+                _MEMORY_SOURCES_INSERT,
                 {
                     **{key: str(value) for key, value in scope_values.items()},
                     "memory_id": memory.id,
@@ -2542,6 +2606,9 @@ class PostgreSQLBackend(TaskNoteStore):
             if result.rowcount != 1:
                 raise ConflictError("memory revision conflict")
             connection.execute(records.insert().values(**self._record_values("memory", revision)))
+            # LA-K13: a revision is a new active memory, so it needs its own turn links or a certified
+            # index would hide it from the fill.
+            self._insert_source_rows(connection, revision)
             self._insert_events_in_transaction(connection, "memory", revision, operation="revise")
         return revision
 
@@ -3345,6 +3412,10 @@ class PostgreSQLBackend(TaskNoteStore):
                 for item in incoming:
                     if item["id"] not in existing:
                         connection.execute(records.insert().values(**item))
+                # LA-K13: an import writes memory records directly, so it writes their turn links in the
+                # same transaction. Without this a restore into a store whose index is already certified
+                # leaves the imported memories invisible to the fill.
+                self._insert_imported_links(connection, incoming, existing)
         except IntegrityError as exc:
             raise ConflictError("import conflict during concurrent write") from exc
 

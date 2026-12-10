@@ -118,6 +118,12 @@ variables; see the Configuration table in the [README](README.md).
   a partial, rolled-back or empty index can never change what the fill appends. On q20 the neighbour
   stage falls from 7.03 s to 1.88 s (0.27 of base, 9.8% of the base pass against a 10% bar) and the
   assembled block gets cheaper with it (9.40 s to 4.24 s).
+- **Imports and revisions write their turn links.** `import_json` inserted memory records directly and
+  never wrote `memory_sources`, and a revision is a new active memory that wrote none either — with the
+  completeness marker already set, the fill's indexed read returned a non-empty partial result and so
+  never fell back, leaving the imported (or revised) memory invisible to it. `severian import` is the
+  restore path, so a restore would have silently thinned the fill. Both now write their links in their own
+  transactions, on both backends, with the conversation taken from the imported observation or the store.
 
 ## [0.6.7] - 2026-12-06
 
