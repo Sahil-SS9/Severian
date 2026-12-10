@@ -1443,6 +1443,33 @@ def audit(
         raise typer.Exit(code=1)
 
 
+@cli.command("doctor")
+def doctor(
+    database: Path = typer.Option(..., "--database"),
+    fts: Path = typer.Option(..., "--fts"),
+    vectors: Path = typer.Option(..., "--vectors"),
+    socket: str | None = typer.Option(
+        None,
+        "--socket",
+        envvar="SEVERIAN_EMBED_SOCKET",
+        help="The shared embedding sidecar's socket. Without one, the sidecar check is reported as not run.",
+    ),
+) -> None:
+    """One read-only report on whether this installation is healthy.
+
+    Versions of every part it can see, the embedding sidecar's own description of itself (model, memory, callers),
+    waiting and dead-lettered jobs, whether the search indexes match the store, and the store's consistency. It changes
+    nothing. Every check ends as ok, warn, fault or not_run, and a check that could not run (no sidecar configured, a
+    store file missing) is never reported as a fault. Exit code 1 only when a fault is found.
+    """
+    from severian.infrastructure.doctor import run_doctor
+
+    report = run_doctor(database, fts, vectors, socket_path=socket)
+    _emit(report.to_dict())
+    if not report.ok:
+        raise typer.Exit(code=1)
+
+
 @cli.command("serve")
 def serve(
     host: str = typer.Option("127.0.0.1", "--host"),

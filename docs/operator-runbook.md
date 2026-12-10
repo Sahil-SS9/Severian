@@ -442,6 +442,24 @@ Severian is designed **local-first**. The current posture:
   that kind. Back the store up first, and run it once the model is serving
   again. This replaces hand-written SQL resets.
 
+- **One health report: `severian doctor`.** Read-only and one command:
+
+  ```bash
+  severian doctor --database … --fts … --vectors … [--socket /run/severian/embed.sock]
+  ```
+
+  It prints JSON: the versions of every part it can see; the embedding sidecar's own description of itself (model,
+  device, GPU memory held, requests per caller) when a socket is given or `SEVERIAN_EMBED_SOCKET` is set; waiting
+  jobs and the oldest one, dead letters and stuck leases; whether the keyword and vector indexes match the store; and
+  the store's own consistency. Every check ends as `ok`, `warn`, `fault` or `not_run`. A check that could not run (no
+  sidecar configured, a store file missing, an older sidecar that cannot describe itself) is `not_run` or a
+  warning, never a fault. Exit code 1 only when a fault is found. A sidecar running with
+  `SEVERIAN_SIDECAR_MAX_TOKENS` set is a `warn` that says an index and a query must agree on the bound: the
+  store's fingerprint does not record it, so changing it needs a re-index decision. It changes nothing in the
+  store. A store that nothing has open (no `-wal`/`-shm` files) is read through a private copy that is deleted
+  before the command returns (each store check's `data.read` says which happened), so the read leaves the store's
+  folder exactly as it was. Recall timings join this report when the recall-speed work merges.
+
 - **Vector coverage: check it, and repair it safely (0.6.4).** Search uses words
   and vectors together; a memory with no vector is found by words only, and
   nothing errors. Check coverage with the read-only audit:
