@@ -4,7 +4,8 @@ import hashlib
 import json
 import os
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -127,6 +128,29 @@ class StatementDeadline:
     def stopped(self, error: Exception) -> bool:
         """True when this error is the statement's own abort by the deadline, not a real fault."""
         return self.armed and "interrupt" in str(error).casefold()
+
+
+@contextmanager
+def deadline_connection(connection: Any, path: str | Path | None, clock: Any) -> Iterator[Any]:
+    """The connection one bounded statement must use: its own when a deadline is installed.
+
+    The progress handler that enforces a recall deadline is a property of the CONNECTION, and the index
+    connections are shared by every thread in the process. Two overlapping callers — the live case: a
+    prefetch the host has given up on, and the next turn's prefetch or a tool search — would install,
+    clear and fire each other's handler, which aborts a statement nobody bounded and can wedge both
+    threads inside sqlite3. So a statement that is bounded runs on a connection of its own, opened for it
+    and closed after it. With no deadline nothing changes at all: the shared connection is used and no
+    handler is ever installed (LA-K1).
+    """
+    if clock is None or getattr(clock, "deadline_ms", None) is None or path is None:
+        yield connection
+        return
+    private = sqlite3.connect(path, timeout=30, check_same_thread=False)
+    try:
+        private.execute("PRAGMA busy_timeout=30000")
+        yield private
+    finally:
+        private.close()
 
 
 class SQLiteRepository(TaskNoteStore):

@@ -31,6 +31,13 @@ variables; see the Configuration table in the [README](README.md).
   hits as their replacement (`list_memories_replaced_by`, in the port, SQLite, PostgreSQL and the contract
   fake together). The output is identical: the same predecessors, the same labels, the same earlier
   content beside the memory that replaced it.
+- **A recall deadline can no longer reach another caller's statement.** The progress handler that
+  stops an over-budget search belongs to the SQLite connection, and the index connections are shared by
+  every thread in the process: with a deadline set, two overlapping callers — a prefetch the host has
+  given up on and the next turn's prefetch or a tool search — installed, cleared and fired each other's
+  handler, aborted statements nobody had bounded, and could wedge both threads inside sqlite3. A bounded
+  statement now runs on a connection of its own, opened for it and closed after it. With no deadline
+  nothing changes: the shared connection is used and no handler is ever installed.
 
 ## [0.6.7] - 2026-12-06
 

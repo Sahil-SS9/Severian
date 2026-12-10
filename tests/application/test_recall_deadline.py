@@ -137,25 +137,39 @@ def test_fts_stops_the_running_statement_when_the_deadline_has_passed(tmp_path: 
     index.close()
 
 
-def test_the_progress_handler_is_cleared_after_the_statement(tmp_path: Path) -> None:
-    """The handler is installed for the statement and removed afterwards, not left on the connection."""
-    index = populated_fts(tmp_path / "fts.db", rows=50)
+def test_the_progress_handler_is_installed_then_cleared(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The handler is installed for the statement and removed after it, on the connection it used.
+
+    LA-K1 moved the bounded statement onto a connection of its own, so the observation point is that
+    connection, not the index's shared one: this wraps the factory and records the handler on whatever
+    connection it yields.
+    """
+    from contextlib import contextmanager
+
+    import severian.infrastructure.fts as fts_module
+
     calls: list[object] = []
-    real = index.connection
+    real_factory = fts_module.deadline_connection
 
     class RecordingConnection:
-        """Proxy that records set_progress_handler and forwards everything else."""
+        def __init__(self, connection: object) -> None:
+            self._connection = connection
 
         def set_progress_handler(self, handler, interval):  # noqa: ANN001, ANN202
             calls.append(handler)
-            return real.set_progress_handler(handler, interval)
+            return self._connection.set_progress_handler(handler, interval)  # type: ignore[attr-defined]
 
-        def __getattr__(self, name):  # noqa: ANN001, ANN202
-            return getattr(real, name)
+        def __getattr__(self, name: str):  # noqa: ANN202
+            return getattr(self._connection, name)
 
-    index.connection = RecordingConnection()  # type: ignore[assignment]
-    clock = RecallClock(deadline_ms=0)
-    with recall_clock(clock):
+    @contextmanager
+    def recording_factory(connection, path, clock):  # noqa: ANN001, ANN202
+        with real_factory(connection, path, clock) as inner:
+            yield RecordingConnection(inner)
+
+    monkeypatch.setattr(fts_module, "deadline_connection", recording_factory)
+    index = populated_fts(tmp_path / "fts.db", rows=50)
+    with recall_clock(RecallClock(deadline_ms=60_000)):
         index.search(SCOPE, "alpha", limit=5)
     assert len(calls) == 2, f"expected install then clear, got {calls!r}"
     assert callable(calls[0]), "a handler must be installed while the statement runs"

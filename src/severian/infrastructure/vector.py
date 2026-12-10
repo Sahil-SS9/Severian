@@ -24,7 +24,7 @@ from severian.infrastructure.embedding_metadata import (
     metadata_from_dict,
 )
 from severian.infrastructure.embedding_registry import resolve_embedding_metadata
-from severian.infrastructure.sqlite import StatementDeadline
+from severian.infrastructure.sqlite import StatementDeadline, deadline_connection
 
 _STOPWORDS: frozenset[str] = STOPWORDS  # backward-compat alias (ARCH-03)
 
@@ -482,17 +482,21 @@ class LocalVectorIndex:
         ``None`` means the deadline stopped the statement: nothing is left running and the caller
         returns what it has.
         """
-        deadline = StatementDeadline(self.connection, clock)
-        try:
-            return self.connection.execute(statement, parameters).fetchall()
-        except sqlite3.OperationalError as error:
-            if not deadline.stopped(error):
-                raise
-            if clock is not None:
-                clock.stop("vectors", f"vector statement stopped: recall deadline of {clock.deadline_ms} ms passed")
-            return None
-        finally:
-            deadline.clear()
+        with deadline_connection(self.connection, self.path, clock) as connection:
+            deadline = StatementDeadline(connection, clock)
+            try:
+                rows: list[Any] = connection.execute(statement, parameters).fetchall()
+                return rows
+            except sqlite3.OperationalError as error:
+                if not deadline.stopped(error):
+                    raise
+                if clock is not None:
+                    clock.stop(
+                        "vectors", f"vector statement stopped: recall deadline of {clock.deadline_ms} ms passed"
+                    )
+                return None
+            finally:
+                deadline.clear()
 
     def _scope_rows(self, scope: Scope) -> list[Any]:
         rows = self._fetch_rows(

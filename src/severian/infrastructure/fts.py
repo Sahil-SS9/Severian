@@ -11,7 +11,7 @@ from severian.application.ports import CanonicalRepository
 from severian.application.retrieval import active_recall, recall_stage
 from severian.domain.hits import FTSHit  # re-export for backward compat (ARCH-03)
 from severian.domain.models import Memory, Scope
-from severian.infrastructure.sqlite import StatementDeadline
+from severian.infrastructure.sqlite import StatementDeadline, deadline_connection
 from severian.infrastructure.vector import _STOPWORDS
 
 _TOKEN_RE = re.compile(r"[\w]+", flags=re.UNICODE)
@@ -296,27 +296,28 @@ class FTS5Index:
     def _search_table(
         self, table: str, match: str, scope: Scope, limit: int, clock: Any = None
     ) -> list[tuple[str, float, str, str]]:
-        deadline = StatementDeadline(self.connection, clock)
-        try:
-            rows = self.connection.execute(
-                f"""SELECT memory_id, bm25({table}) AS rank,
-                          snippet({table}, 6, '[', ']', '...', 16), content
-                   FROM {table}
-                   WHERE {table} MATCH ?
-                     AND {_SCOPE_WHERE}
-                   ORDER BY rank, content, memory_id LIMIT ?""",  # noqa: S608 - fixed names
-                (match, *scope.model_dump().values(), limit),
-            ).fetchall()
-        except sqlite3.OperationalError as error:
-            if not deadline.stopped(error):
-                raise
-            # The deadline passed while the statement ran: it is stopped, nothing keeps running, and
-            # the recall goes on with what it has (R-9).
-            if clock is not None:
-                clock.stop("words", f"search statement stopped: recall deadline of {clock.deadline_ms} ms passed")
-            return []
-        finally:
-            deadline.clear()
+        with deadline_connection(self.connection, self.path, clock) as connection:
+            deadline = StatementDeadline(connection, clock)
+            try:
+                rows = connection.execute(
+                    f"""SELECT memory_id, bm25({table}) AS rank,
+                              snippet({table}, 6, '[', ']', '...', 16), content
+                       FROM {table}
+                       WHERE {table} MATCH ?
+                         AND {_SCOPE_WHERE}
+                       ORDER BY rank, content, memory_id LIMIT ?""",  # noqa: S608 - fixed names
+                    (match, *scope.model_dump().values(), limit),
+                ).fetchall()
+            except sqlite3.OperationalError as error:
+                if not deadline.stopped(error):
+                    raise
+                # The deadline passed while the statement ran: it is stopped, nothing keeps running, and
+                # the recall goes on with what it has (R-9).
+                if clock is not None:
+                    clock.stop("words", f"search statement stopped: recall deadline of {clock.deadline_ms} ms passed")
+                return []
+            finally:
+                deadline.clear()
         return [(str(row[0]), float(row[1]), str(row[2]), str(row[3])) for row in rows]
 
     def search_cues(self, scope: Scope, query: str, *, limit: int = 20) -> list[FTSHit]:
