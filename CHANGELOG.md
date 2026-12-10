@@ -40,6 +40,9 @@ variables; see the Configuration table in the [README](README.md).
 
 ### Fixed
 
+- **`severian doctor` copies a cold store into the user's cache folder, not `/tmp` (B-5).** The live store is over a
+  gigabyte and `/tmp` is RAM on many machines. `--scratch` chooses another folder.
+
 - **The embedding sidecar serves 64 callers at once, not 16 (R-23).** A connection slot is freed only after its
   reply is sent, so with 16 programs recalling at once about one rerank in eight was refused and silently skipped,
   with or without the memory guard. 64 slots served every request at 16 and 32 callers in the replay.

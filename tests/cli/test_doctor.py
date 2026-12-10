@@ -602,3 +602,32 @@ def test_the_command_with_a_missing_store_file_exits_zero_and_says_not_run(store
     assert result.exit_code == 0, result.output
     statuses = {c["area"]: c["status"] for c in json.loads(result.output)["checks"]}
     assert statuses["index"] == NOT_RUN and statuses["jobs"] == NOT_RUN
+
+
+def test_the_command_makes_its_private_copy_under_the_users_cache_not_tmp(
+    store: Store, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B-5: a cold store is copied before it is read. `/tmp` is RAM on many machines and the live store is over a
+    gigabyte, so the command's default is the user's cache folder (`$XDG_CACHE_HOME` or `~/.cache`)."""
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache))
+    used: list[Path | None] = []
+    real_mkdtemp = doctor.tempfile.mkdtemp
+
+    def watching_mkdtemp(*args: Any, **kwargs: Any) -> str:
+        used.append(kwargs.get("dir"))
+        return real_mkdtemp(*args, **kwargs)
+
+    monkeypatch.setattr(doctor.tempfile, "mkdtemp", watching_mkdtemp)
+    result = CliRunner().invoke(cli, ["doctor", *flags(store)])
+    assert result.exit_code == 0, result.output
+    assert used and used[0] is not None and Path(used[0]).is_relative_to(cache), used
+    assert list(Path(used[0]).iterdir()) == []  # the private copy is gone
+
+
+def test_the_command_takes_a_scratch_folder(store: Store, tmp_path: Path) -> None:
+    scratch = tmp_path / "chosen"
+    scratch.mkdir()
+    result = CliRunner().invoke(cli, ["doctor", *flags(store), "--scratch", str(scratch)])
+    assert result.exit_code == 0, result.output
+    assert list(scratch.iterdir()) == []

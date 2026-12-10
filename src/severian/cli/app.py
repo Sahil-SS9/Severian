@@ -1454,6 +1454,11 @@ def doctor(
         envvar="SEVERIAN_EMBED_SOCKET",
         help="The shared embedding sidecar's socket. Without one, the sidecar check is reported as not run.",
     ),
+    scratch: Path | None = typer.Option(
+        None,
+        "--scratch",
+        help="Where a cold store's private copy is made (default: the user's cache folder, not /tmp).",
+    ),
 ) -> None:
     """One read-only report on whether this installation is healthy.
 
@@ -1464,7 +1469,13 @@ def doctor(
     """
     from severian.infrastructure.doctor import run_doctor
 
-    report = run_doctor(database, fts, vectors, socket_path=socket)
+    if scratch is None:
+        # B-5: a cold store is copied before it is read, and the live store is over a gigabyte. `/tmp` is RAM on many
+        # machines, so the default is the user's cache folder.
+        base = os.environ.get("XDG_CACHE_HOME", "").strip()
+        scratch = (Path(base) if base else Path.home() / ".cache") / "severian" / "doctor"
+        scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
+    report = run_doctor(database, fts, vectors, socket_path=socket, scratch=scratch)
     _emit(report.to_dict())
     if not report.ok:
         raise typer.Exit(code=1)
