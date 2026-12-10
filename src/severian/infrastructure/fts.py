@@ -43,6 +43,11 @@ def _restrict_private(path: str | Path) -> None:
             pass
 
 
+def _distinct_terms_enabled() -> bool:
+    """``SEVERIAN_FTS_DISTINCT_TERMS``: send each query word once (R-21b). Off: today's behaviour."""
+    return os.environ.get("SEVERIAN_FTS_DISTINCT_TERMS", "").strip().lower() in {"1", "true", "on", "yes"}
+
+
 class FTS5Index:
     def __init__(self, path: str | Path):
         self.path = Path(path)
@@ -246,6 +251,19 @@ class FTS5Index:
             for token in re.findall(r"[\w]+", query, flags=re.UNICODE)
             if token.casefold() not in operator_tokens and token.casefold() not in _STOPWORDS
         ]
+        if _distinct_terms_enabled():
+            # R-21b: a long message repeats words (the 7,823-character sample turn is 1,084 tokens and
+            # 232 distinct words), and every token becomes its own OR term. One term per distinct word is
+            # cheaper, but it changes ranking, so it is a switch: off sends exactly the terms above.
+            seen: set[str] = set()
+            distinct: list[str] = []
+            for token in tokens:
+                key = token.casefold()
+                if key in seen:
+                    continue
+                seen.add(key)
+                distinct.append(token)
+            tokens = distinct
         # OR semantics: a natural-language query contains filler words
         # that never match, so AND (FTS5 default) returns nothing for
         # almost every real query. BM25 ranks rarer terms far above

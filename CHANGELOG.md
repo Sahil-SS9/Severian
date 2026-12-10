@@ -17,6 +17,13 @@ variables; see the Configuration table in the [README](README.md).
   budget as `statement_timeout` through `SET LOCAL`, which is transaction-scoped and so can never leak to another
   caller through the pool. Unset means no limit and exactly today's behaviour: no handler, no timeout, and
   identical results on all four frozen query sets (q20 20/20, shape6 6/6, real20 20/20, boot6 6/6).
+- **`SEVERIAN_FTS_DISTINCT_TERMS` sends each query word once.** A long message repeats words: the
+  7,823-character turn in the sample is 1,084 search terms built from 232 distinct words, and every repeat
+  costs the ranking pass. With the switch on, a repeated word becomes one term. It changes ranking (a
+  repeated word currently weights that term by repetition), so it is off by default and off is exactly
+  today's term list, word for word. Measured on 100 real turns over 1,000 characters from the private
+  store copy: see `docs/` evidence for the numbers (top-10 overlap, share of prefetch texts changed,
+  words-stage seconds).
 
 ## [0.6.7] - 2026-12-06
 
