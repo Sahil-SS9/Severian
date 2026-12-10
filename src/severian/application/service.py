@@ -48,7 +48,13 @@ from severian.application.projections import ProjectionCoordinator
 from severian.application.purge import PurgePlan, PurgeReport
 from severian.application.replytrim import reply_trim_enabled
 from severian.application.rerank import Reranker, rerank_pool, reranked
-from severian.application.retrieval import ContextAssembler, RetrievalResult, RetrievalService
+from severian.application.retrieval import (
+    ContextAssembler,
+    RetrievalResult,
+    RetrievalService,
+    active_recall,
+    recall_stage,
+)
 from severian.application.statements import assess_truth, drop_replaced
 from severian.application.truthresolution import truth_resolution_enabled
 from severian.application.userfacts import FACT_KIND, FACTS_JOB, user_facts_enabled, user_text
@@ -653,9 +659,15 @@ class MemoryService:
             salience_halflife_h=salience_halflife_h,
         )
         if self._reranker is not None and query.strip() not in {"", "*"}:
-            pool = reranked(
-                query, pool, self._reranker, text=lambda item: item.memory.content, pool=self._rerank_pool
-            )
+            with recall_stage("rerank"):
+                pool = reranked(
+                    query, pool, self._reranker, text=lambda item: item.memory.content, pool=self._rerank_pool
+                )
+        clock = active_recall()
+        if clock is not None and clock.expired():
+            # The deadline passed: return what the recall has rather than spending the caller's time
+            # on the closure read, the truth view and the rest (R-9).
+            return []
         if self._drop_empty and query.strip() not in {"", "*"}:
             # Fix (c): results that carry nothing give their place to the next one (kept last, never deleted).
             pool = demote_empty(pool, content=lambda item: item.memory.content, query=query)
@@ -841,6 +853,18 @@ class MemoryService:
         max_chars: int | None = None,
         query: str | None = None,
     ) -> str:
+        """The cited context block for ``hits``, timed as the recall's ``assemble`` stage (R-9)."""
+        with recall_stage("assemble"):
+            return self._assemble_context(scope, hits, max_chars=max_chars, query=query)
+
+    def _assemble_context(
+        self,
+        scope: Scope,
+        hits: list[SearchHitView],
+        *,
+        max_chars: int | None = None,
+        query: str | None = None,
+    ) -> str:
         """The cited context block for ``hits``. ``query`` (the question) lets the round 3 fixes tell when the
         assistant's replies are the evidence (a) and whether a disagreement is about the question (b)."""
         if any(hit.scope != scope for hit in hits):
@@ -891,9 +915,10 @@ class MemoryService:
         room = assembler.max_chars - len(block)
         if room < MIN_FILL_ROOM:
             return block
-        extra = without_markers(
-            neighbour_memories(self._repository, scope, results, drop_closed=self._truth_resolution)
-        )
+        with recall_stage("neighbours"):
+            extra = without_markers(
+                neighbour_memories(self._repository, scope, results, drop_closed=self._truth_resolution)
+            )
         if not extra:
             return block
         # The caller's items are laid out first, unchanged and in order; these only fill what they left. No search

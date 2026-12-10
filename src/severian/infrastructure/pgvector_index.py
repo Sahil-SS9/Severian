@@ -20,11 +20,12 @@ from __future__ import annotations
 import json
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import Column, Index, MetaData, String, Table, create_engine, func, select
+from sqlalchemy import Column, Index, MetaData, String, Table, create_engine, event, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from severian.application.message_units import MESSAGE_UNIT_KIND, message_units_enabled
 from severian.application.ports import CanonicalRepository
+from severian.application.retrieval import recall_stage
 from severian.domain.hits import VectorHit
 from severian.domain.models import Memory, Scope
 from severian.infrastructure.embedding_metadata import (
@@ -33,6 +34,7 @@ from severian.infrastructure.embedding_metadata import (
     metadata_from_dict,
 )
 from severian.infrastructure.embedding_registry import resolve_embedding_metadata
+from severian.infrastructure.postgresql import recall_deadline_hook
 from severian.infrastructure.vector import EmbeddingProvider, HashEmbedding
 
 # Default vector dimension (hash embeddings). The table is built by
@@ -122,6 +124,8 @@ class PGVectorIndex:
         self._meta = _build_vector_space_meta(name=f"{table_name}_meta")
         self._metadata = resolve_embedding_metadata(self.embedding)
         self.engine = create_engine(self.dsn, pool_pre_ping=True)
+        # R-9: a recall's deadline reaches PostgreSQL as the statement's own timeout.
+        event.listen(self.engine, "before_cursor_execute", recall_deadline_hook)
 
     def initialize(self) -> None:
         with self.engine.begin() as connection:
@@ -293,12 +297,17 @@ class PGVectorIndex:
                 )
 
     def search(self, scope: Scope, query: str, *, limit: int = 20) -> list[VectorHit]:
+        with recall_stage("vectors"):
+            return self._search(scope, query, limit=limit)
+
+    def _search(self, scope: Scope, query: str, *, limit: int) -> list[VectorHit]:
         self._require_scope(scope)
         # Match LocalVectorIndex: instruction-prompted providers expose a
         # separate query contract. Documents are always upserted with
         # encode(), while queries use encode_query() when available.
-        encode_query = getattr(self.embedding, "encode_query", None)
-        query_vector = encode_query(query) if encode_query is not None else self.embedding.encode(query)
+        with recall_stage("embed"):
+            encode_query = getattr(self.embedding, "encode_query", None)
+            query_vector = encode_query(query) if encode_query is not None else self.embedding.encode(query)
         distance = self._table.c.vector.cosine_distance(query_vector)
         stmt = (
             select(

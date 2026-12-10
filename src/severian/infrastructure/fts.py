@@ -4,11 +4,14 @@ import os
 import re
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 from severian.application.message_units import MESSAGE_UNIT_KIND, message_units_enabled
 from severian.application.ports import CanonicalRepository
+from severian.application.retrieval import active_recall, recall_stage
 from severian.domain.hits import FTSHit  # re-export for backward compat (ARCH-03)
 from severian.domain.models import Memory, Scope
+from severian.infrastructure.sqlite import StatementDeadline
 from severian.infrastructure.vector import _STOPWORDS
 
 _TOKEN_RE = re.compile(r"[\w]+", flags=re.UNICODE)
@@ -254,28 +257,48 @@ class FTS5Index:
         return bool(cls._match_query(query))
 
     def search(self, scope: Scope, query: str, *, limit: int = 20) -> list[FTSHit]:
+        with recall_stage("words"):
+            return self._search_within_deadline(scope, query, limit=limit)
+
+    def _search_within_deadline(self, scope: Scope, query: str, *, limit: int) -> list[FTSHit]:
+        """The lexical search, with the running statement stopped when the recall deadline passes."""
         match = self._match_query(query)
         if not match:
             return []
-        rows = self._search_table("memory_fts", match, scope, limit)
+        clock = active_recall()
+        rows = self._search_table("memory_fts", match, scope, limit, clock)
         if message_units_enabled():
             # Switch on: units compete for the same slots, merged on the same key the SQL orders by.
-            units = self._search_table(_UNIT_TABLE, match, scope, limit)
+            units = self._search_table(_UNIT_TABLE, match, scope, limit, clock)
             rows = sorted([*rows, *units], key=lambda row: (row[1], row[3], row[0]))[:limit]
         # Switch off (0.6.4): only memory_fts, whose rows and BM25 statistics hold no unit, so the
         # result is byte-identical to the same store before any unit was added.
         return [FTSHit(memory_id=row[0], score=float(-row[1]), snippet=row[2]) for row in rows]
 
-    def _search_table(self, table: str, match: str, scope: Scope, limit: int) -> list[tuple[str, float, str, str]]:
-        rows = self.connection.execute(
-            f"""SELECT memory_id, bm25({table}) AS rank,
-                      snippet({table}, 6, '[', ']', '...', 16), content
-               FROM {table}
-               WHERE {table} MATCH ?
-                 AND {_SCOPE_WHERE}
-               ORDER BY rank, content, memory_id LIMIT ?""",  # noqa: S608 - fixed names
-            (match, *scope.model_dump().values(), limit),
-        ).fetchall()
+    def _search_table(
+        self, table: str, match: str, scope: Scope, limit: int, clock: Any = None
+    ) -> list[tuple[str, float, str, str]]:
+        deadline = StatementDeadline(self.connection, clock)
+        try:
+            rows = self.connection.execute(
+                f"""SELECT memory_id, bm25({table}) AS rank,
+                          snippet({table}, 6, '[', ']', '...', 16), content
+                   FROM {table}
+                   WHERE {table} MATCH ?
+                     AND {_SCOPE_WHERE}
+                   ORDER BY rank, content, memory_id LIMIT ?""",  # noqa: S608 - fixed names
+                (match, *scope.model_dump().values(), limit),
+            ).fetchall()
+        except sqlite3.OperationalError as error:
+            if not deadline.stopped(error):
+                raise
+            # The deadline passed while the statement ran: it is stopped, nothing keeps running, and
+            # the recall goes on with what it has (R-9).
+            if clock is not None:
+                clock.stop("words", f"search statement stopped: recall deadline of {clock.deadline_ms} ms passed")
+            return []
+        finally:
+            deadline.clear()
         return [(str(row[0]), float(row[1]), str(row[2]), str(row[3])) for row in rows]
 
     def search_cues(self, scope: Scope, query: str, *, limit: int = 20) -> list[FTSHit]:

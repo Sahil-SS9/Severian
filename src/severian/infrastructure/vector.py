@@ -13,6 +13,7 @@ from typing import Any, Protocol
 
 from severian.application.message_units import MESSAGE_UNIT_KIND, message_units_enabled
 from severian.application.ports import CanonicalRepository
+from severian.application.retrieval import active_recall, recall_stage
 from severian.domain.errors import VectorFormatError
 from severian.domain.hits import VectorHit  # re-export for backward compat (ARCH-03)
 from severian.domain.models import Memory, Scope
@@ -23,6 +24,7 @@ from severian.infrastructure.embedding_metadata import (
     metadata_from_dict,
 )
 from severian.infrastructure.embedding_registry import resolve_embedding_metadata
+from severian.infrastructure.sqlite import StatementDeadline
 
 _STOPWORDS: frozenset[str] = STOPWORDS  # backward-compat alias (ARCH-03)
 
@@ -421,21 +423,30 @@ class LocalVectorIndex:
         self.connection.commit()
 
     def search(self, scope: Scope, query: str, *, limit: int = 20) -> list[VectorHit]:
+        with recall_stage("vectors"):
+            return self._search(scope, query, limit=limit)
+
+    def _search(self, scope: Scope, query: str, *, limit: int) -> list[VectorHit]:
+        """The exact top-k for ``query``; stops at the statement if the recall deadline passes (R-9)."""
+        clock = active_recall()
         # zero-debt audit HIGH 5: query encoding is a SEPARATE contract
         # from document encoding. Embeddings that expose encode_query()
         # (e.g. instruction-prompted Qwen) get their query-side prompt
         # here; documents are ALWAYS encoded with the plain contract.
-        encode_query = getattr(self.embedding, "encode_query", None)
-        if encode_query is not None:
-            query_vector = encode_query(query)
-        else:
-            query_vector = self.embedding.encode(query)
-        if self.connection.execute(
+        with recall_stage("embed"):
+            encode_query = getattr(self.embedding, "encode_query", None)
+            if encode_query is not None:
+                query_vector = encode_query(query)
+            else:
+                query_vector = self.embedding.encode(query)
+        present = self._fetch_rows(
             f"""SELECT 1 FROM memory_vectors
               WHERE tenant_id = ? AND profile_id = ? AND collection_id = ?
                 AND agent_id = ? AND session_id = ?{_unit_filter()} LIMIT 1""",  # noqa: S608 - fixed text
             tuple(scope.model_dump().values()),
-        ).fetchone() is None:
+            clock,
+        )
+        if present is None or not present:
             return []
         if self._native_accel is None:
             from severian.infrastructure.native_accel import NativeAccelAdapter
@@ -465,13 +476,33 @@ class LocalVectorIndex:
             return self._search_numpy(scope, query_vector, limit=limit)
         return self._search_python(self._scope_rows(scope), query_vector, limit=limit)
 
+    def _fetch_rows(self, statement: str, parameters: Any, clock: Any) -> list[Any] | None:
+        """One statement on the vector connection, stopped when the recall deadline passes (R-9).
+
+        ``None`` means the deadline stopped the statement: nothing is left running and the caller
+        returns what it has.
+        """
+        deadline = StatementDeadline(self.connection, clock)
+        try:
+            return self.connection.execute(statement, parameters).fetchall()
+        except sqlite3.OperationalError as error:
+            if not deadline.stopped(error):
+                raise
+            if clock is not None:
+                clock.stop("vectors", f"vector statement stopped: recall deadline of {clock.deadline_ms} ms passed")
+            return None
+        finally:
+            deadline.clear()
+
     def _scope_rows(self, scope: Scope) -> list[Any]:
-        return self.connection.execute(
+        rows = self._fetch_rows(
             f"""SELECT memory_id, vector, content FROM memory_vectors
               WHERE tenant_id = ? AND profile_id = ? AND collection_id = ?
                 AND agent_id = ? AND session_id = ?{_unit_filter()}""",  # noqa: S608 - fixed text
             tuple(scope.model_dump().values()),
-        ).fetchall()
+            active_recall(),
+        )
+        return rows if rows is not None else []
 
     def _search_python(self, rows: list[Any], query_vector: list[float], *, limit: int) -> list[VectorHit]:
         """The reference exact top-k: unpack, ``math.fsum`` score, sort by (score desc, content, id)."""
@@ -511,12 +542,13 @@ class LocalVectorIndex:
         """
         import numpy as np
 
-        rows = self.connection.execute(
+        rows = self._fetch_rows(
             f"""SELECT memory_id, vector FROM memory_vectors
               WHERE tenant_id = ? AND profile_id = ? AND collection_id = ?
                 AND agent_id = ? AND session_id = ?{_unit_filter()}""",  # noqa: S608 - fixed text
             tuple(scope.model_dump().values()),
-        ).fetchall()
+            active_recall(),
+        )
         if not rows:
             return []
         dim = self.embedding.dimension

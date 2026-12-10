@@ -3,6 +3,21 @@
 All notable changes to Severian. Dates are release dates (YYYY-MM-DD). Behaviour switches named here are environment
 variables; see the Configuration table in the [README](README.md).
 
+## [Unreleased]
+
+### Added
+- **One recall reports milliseconds per stage, and a recall can be given a deadline
+  (`SEVERIAN_RECALL_DEADLINE_MS`).** A prefetch now times its own stages — embed, words, vectors, rerank,
+  neighbours, assemble — as numbers only (no memory text and no query text enters the record), keeps the last
+  record on `SeverianMemoryProvider.last_recall_timings`, and logs it at debug level. With
+  `SEVERIAN_RECALL_DEADLINE_MS` set, a recall that outruns its limit stops the running search statement and
+  returns what it has, naming the stalled stage in the record and logging the reason at info level. SQLite aborts
+  the statement in this process through a progress handler installed for that one statement and removed
+  afterwards, so nothing keeps running and no handler outlives it; PostgreSQL gives the statement its remaining
+  budget as `statement_timeout` through `SET LOCAL`, which is transaction-scoped and so can never leak to another
+  caller through the pool. Unset means no limit and exactly today's behaviour: no handler, no timeout, and
+  identical results on all four frozen query sets (q20 20/20, shape6 6/6, real20 20/20, boot6 6/6).
+
 ## [0.6.7] - 2026-12-06
 
 ### Added

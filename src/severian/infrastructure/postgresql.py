@@ -41,6 +41,7 @@ from sqlalchemy import (
     String,
     Table,
     create_engine,
+    event,
     func,
     inspect,
     literal,
@@ -64,6 +65,7 @@ from severian.application.purge import (
     scrub_memory,
     scrub_observation,
 )
+from severian.application.retrieval import active_recall
 from severian.domain.errors import ConflictError, NotFoundError
 from severian.domain.models import (
     ERASED,
@@ -151,6 +153,43 @@ Index(
 )
 
 
+def apply_recall_deadline(conn: Connection, clock: Any) -> None:
+    """Give one statement the recall's remaining deadline as PostgreSQL's own timeout (R-9).
+
+    ``SET LOCAL statement_timeout`` is transaction-scoped, so the timeout never outlives the
+    statement's transaction and can never leak to another caller through the connection pool: the
+    server cancels the statement, so nothing keeps running. With no recall clock, or no deadline
+    set, nothing is issued at all — every ordinary call is untouched.
+    """
+    if clock is None or getattr(clock, "deadline_ms", None) is None:
+        return
+    if conn.info.get(_DEADLINE_FLAG):
+        return  # the SET below goes through the same event: do not recurse
+    remaining = clock.remaining_ms()
+    if remaining is None:
+        return
+    conn.info[_DEADLINE_FLAG] = True
+    try:
+        conn.exec_driver_sql(f"SET LOCAL statement_timeout = {max(1, int(remaining))}")
+    finally:
+        conn.info[_DEADLINE_FLAG] = False
+
+
+_DEADLINE_FLAG = "severian_recall_deadline_set"
+
+
+def recall_deadline_hook(
+    conn: Connection,
+    cursor: Any,
+    statement: str,
+    parameters: Any,
+    context: Any,
+    executemany: bool,
+) -> None:
+    """Engine hook: every statement issued while a recall deadline is live carries that deadline."""
+    apply_recall_deadline(conn, active_recall())
+
+
 class PostgreSQLBackend(TaskNoteStore):
     _records = records
 
@@ -163,6 +202,8 @@ class PostgreSQLBackend(TaskNoteStore):
         if self.dsn.startswith("postgresql://") and "+" not in self.dsn.split("://", 1)[0]:
             self.dsn = self.dsn.replace("postgresql://", "postgresql+psycopg://", 1)
         self.engine: Engine = create_engine(self.dsn, pool_pre_ping=True)
+        # R-9: a recall's deadline reaches PostgreSQL as the statement's own timeout.
+        event.listen(self.engine, "before_cursor_execute", recall_deadline_hook)
 
     # -- lifecycle ---------------------------------------------------------
 

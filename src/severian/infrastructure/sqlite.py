@@ -95,6 +95,40 @@ Index(
 _SOURCE_WRITE_ATTEMPTS = 3
 
 
+class StatementDeadline:
+    """Stop one SQLite statement when a recall's deadline passes (R-9).
+
+    Installs a progress handler for the duration of a single statement and removes it afterwards, so
+    the statement is aborted inside this process (nothing keeps running on the connection) and no
+    handler outlives it. With no clock, or with no deadline set, it does nothing at all — today's
+    behaviour exactly: no handler, no callback, no branch inside the statement.
+    """
+
+    #: SQLite calls the progress handler every this many virtual-machine instructions.
+    EVERY = 1000
+
+    def __init__(self, connection: Any, clock: Any) -> None:
+        self.connection = connection
+        self.clock = clock
+        self.armed = clock is not None and getattr(clock, "deadline_ms", None) is not None
+        if self.armed:
+            connection.set_progress_handler(self._tick, self.EVERY)
+
+    def _tick(self) -> int:
+        """The progress handler: non-zero aborts the running statement."""
+        return 1 if self.clock.expired() else 0
+
+    def clear(self) -> None:
+        """Remove the handler. Safe to call twice; does nothing when it was never installed."""
+        if self.armed:
+            self.connection.set_progress_handler(None, 0)
+            self.armed = False
+
+    def stopped(self, error: Exception) -> bool:
+        """True when this error is the statement's own abort by the deadline, not a real fault."""
+        return self.armed and "interrupt" in str(error).casefold()
+
+
 class SQLiteRepository(TaskNoteStore):
     _records = records
 
