@@ -106,6 +106,10 @@ variables; see the Configuration table in the [README](README.md).
   reads it until the fill is switched over, and `python -m
   severian.infrastructure.backfill_memory_sources` builds it for memories that predate it — a dry run by
   default, `--apply` to write, `--rollback` to remove every row, idempotent on repeat.
+- **Every memory write path now writes its turn links.** The derivation paths (`add_memories_batch` and
+  `publish_derivation`) create memories without going through `add_memory`, so the links for derived
+  memories were missing until a test that fills context from a conversation caught it. The links land in
+  the same transaction as the memory on every path.
 
 ## [0.6.7] - 2026-12-06
 

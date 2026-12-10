@@ -231,7 +231,7 @@ class _FakeRepository:
             if observation.id in wanted
         }
 
-    def session_turns(self, scope: Scope, session_ids: Sequence[str]) -> list[str]:
+    def session_turns(self, scope: Scope, session_ids: Sequence[str]) -> list[tuple[str, str]]:
         wanted = {str(value) for value in session_ids}
         turns = [
             observation
@@ -244,7 +244,10 @@ class _FakeRepository:
             observation.created_at.timestamp(),
             observation.id,
         ))
-        return [observation.id for observation in turns]
+        return [
+            (observation.id, str((observation.source or {}).get("session_id", "")).strip())
+            for observation in turns
+        ]
 
     def memories_for_turns(self, scope: Scope, observation_ids: Sequence[str]) -> list[Memory]:
         wanted = {str(value) for value in observation_ids}

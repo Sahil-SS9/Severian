@@ -1296,6 +1296,8 @@ class PostgreSQLBackend(TaskNoteStore):
                 connection.execute(
                     records.insert().values(**self._record_values("memory", memory, identity_key=identity_key))
                 )
+                # R-7: every write path writes the turn→memory links in its own transaction.
+                self._insert_source_rows(connection, memory)
                 if (events := self._event_models("memory", memory)) is not None:
                     event, audit = events
                     connection.execute(
@@ -1461,6 +1463,8 @@ class PostgreSQLBackend(TaskNoteStore):
                 connection.execute(
                     records.insert().values(**self._record_values("memory", memory, identity_key=identity_key))
                 )
+                # R-7: every write path writes the turn→memory links in its own transaction.
+                self._insert_source_rows(connection, memory)
                 if (events := self._event_models("memory", memory)) is not None:
                     event, audit = events
                     connection.execute(
@@ -1614,7 +1618,7 @@ class PostgreSQLBackend(TaskNoteStore):
                     found[str(observation_id)] = str(source_session)
         return found
 
-    def session_turns(self, scope: Scope, session_ids: Sequence[str]) -> list[str]:
+    def session_turns(self, scope: Scope, session_ids: Sequence[str]) -> list[tuple[str, str]]:
         """The turns of these conversations, in conversation order, from the index (R-7)."""
         self._require_scope(scope)
         wanted = sorted({str(value) for value in session_ids})
@@ -1623,7 +1627,7 @@ class PostgreSQLBackend(TaskNoteStore):
         with self.engine.connect() as connection:
             rows = connection.execute(
                 sa_text(
-                    "SELECT DISTINCT ms.observation_id, "
+                    "SELECT DISTINCT ms.observation_id, ms.source_session, "
                     "COALESCE((r.payload->'source'->>'turn')::int, 0) AS turn, "
                     "COALESCE(r.payload->>'created_at', '') AS created_at "
                     "FROM memory_sources ms JOIN records r ON r.id = ms.observation_id "
@@ -1634,7 +1638,7 @@ class PostgreSQLBackend(TaskNoteStore):
                 ),
                 {**scope.model_dump(), "sessions": wanted},
             ).all()
-        return [str(row[0]) for row in rows]
+        return [(str(row[0]), str(row[1])) for row in rows]
 
     def memories_for_turns(self, scope: Scope, observation_ids: Sequence[str]) -> list[Memory]:
         """ACTIVE memories derived from any of these turns, from the index (R-7)."""

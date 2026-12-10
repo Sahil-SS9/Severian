@@ -90,7 +90,7 @@ def test_the_turns_come_back_in_conversation_order(tmp_path: Path) -> None:
     for turn in turns:
         repository.add_memory(_memory(scope, [turn.id], content=f"fact for {turn.id}"))
     try:
-        ordered = repository.session_turns(scope, ["conv-1"])
+        ordered = [observation_id for observation_id, _session in repository.session_turns(scope, ["conv-1"])]
         assert ordered == [turns[1].id, turns[2].id, turns[0].id]
     finally:
         repository.close()

@@ -262,7 +262,7 @@ class ScopedCanonicalPort(Protocol):
         """
         ...
 
-    def session_turns(self, scope: Scope, session_ids: Sequence[str]) -> list[str]:
+    def session_turns(self, scope: Scope, session_ids: Sequence[str]) -> list[tuple[str, str]]:
         """The turns of these conversations, in conversation order, from the turn index (R-7)."""
         ...
 
