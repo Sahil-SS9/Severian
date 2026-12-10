@@ -3,6 +3,16 @@
 All notable changes to Severian. Dates are release dates (YYYY-MM-DD). Behaviour switches named here are environment
 variables; see the Configuration table in the [README](README.md).
 
+## [Unreleased]
+
+### Fixed
+- **A bare `pytest`, and CI, now run every test in the tree.** `pyproject.toml` lists the test folders by hand and four
+  locations were missing: `tests/infrastructure`, `tests/ci`, `tests/examples` and
+  `tests/test_extraction_warning_regression.py`. That is 55 tests that were skipped by default (they pass at 0.6.7; CI
+  runs a bare `pytest -q -ra`, so it skipped them too). They are added, and a gate test,
+  `tests/gates/test_testpaths_cover_tree.py`, now fails and names the location whenever a test module sits outside the
+  list.
+
 ## [0.6.7] - 2026-12-06
 
 ### Added
