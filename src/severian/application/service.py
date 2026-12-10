@@ -48,7 +48,14 @@ from severian.application.projections import ProjectionCoordinator
 from severian.application.purge import PurgePlan, PurgeReport
 from severian.application.replytrim import reply_trim_enabled
 from severian.application.rerank import Reranker, rerank_pool, reranked
-from severian.application.retrieval import ContextAssembler, RetrievalResult, RetrievalService
+from severian.application.retrieval import (
+    ContextAssembler,
+    RetrievalResult,
+    RetrievalService,
+    active_recall,
+    recall_stage,
+    stop_recall_on_deadline,
+)
 from severian.application.statements import assess_truth, drop_replaced
 from severian.application.truthresolution import truth_resolution_enabled
 from severian.application.userfacts import FACT_KIND, FACTS_JOB, user_facts_enabled, user_text
@@ -468,6 +475,10 @@ class MemoryService:
         # ``NotFoundError`` from the storage layer.
         return self._repository.get_observation(scope, observation_id)
 
+    def count_memories(self, scope: Scope) -> int:
+        """How many memories the scope holds: the cheap test a bootstrap search is worth running (R-8)."""
+        return self._repository.count_memories(scope)
+
     def get_memory(self, scope: Scope, memory_id: str) -> Memory:
         """Resolve a projected memory by id within scope.
 
@@ -640,22 +651,34 @@ class MemoryService:
         window = None
         if self._event_time and query.strip() not in {"", "*"}:
             window = query_window(query, as_of_moment or datetime.now(UTC))
-        pool = self._retrieval.search(
-            scope,
-            query,
-            as_of=as_of_moment,
-            window=window,
-            limit=max(min(limit * 3, limit + 50), self._rerank_pool if self._reranker else 0),
-            min_vector_score=min_vector_score,
-            min_fused_score=min_fused_score,
-            min_coverage=min_coverage,
-            salience_weight=salience_weight,
-            salience_halflife_h=salience_halflife_h,
-        )
-        if self._reranker is not None and query.strip() not in {"", "*"}:
-            pool = reranked(
-                query, pool, self._reranker, text=lambda item: item.memory.content, pool=self._rerank_pool
+        try:
+            pool = self._retrieval.search(
+                scope,
+                query,
+                as_of=as_of_moment,
+                window=window,
+                limit=max(min(limit * 3, limit + 50), self._rerank_pool if self._reranker else 0),
+                min_vector_score=min_vector_score,
+                min_fused_score=min_fused_score,
+                min_coverage=min_coverage,
+                salience_weight=salience_weight,
+                salience_halflife_h=salience_halflife_h,
             )
+        except Exception as error:
+            if not stop_recall_on_deadline(error, "vectors"):
+                raise
+            return []
+        if self._reranker is not None and query.strip() not in {"", "*"}:
+            with recall_stage("rerank"):
+                pool = reranked(
+                    query, pool, self._reranker, text=lambda item: item.memory.content, pool=self._rerank_pool
+                )
+        clock = active_recall()
+        if clock is not None and clock.expired():
+            # The deadline passed: return what the recall has rather than spending the caller's time
+            # on the closure read, the truth view and the rest (R-9). Say so in the record (LA-K3).
+            clock.stop("rerank", f"recall deadline of {clock.deadline_ms} ms passed after the rerank stage")
+            return []
         if self._drop_empty and query.strip() not in {"", "*"}:
             # Fix (c): results that carry nothing give their place to the next one (kept last, never deleted).
             pool = demote_empty(pool, content=lambda item: item.memory.content, query=query)
@@ -663,7 +686,12 @@ class MemoryService:
         if self._truth_resolution:
             if view == "now" and asks_about_past(query):
                 view = "history"
-            pool, closed_labels = self._apply_closures(scope, pool, view=view, as_of=as_of_moment)
+            try:
+                pool, closed_labels = self._apply_closures(scope, pool, view=view, as_of=as_of_moment)
+            except Exception as error:
+                if not stop_recall_on_deadline(error, "neighbours"):
+                    raise
+                return []
         if self._truth_state or view != "now":
             results, labels = self._truth_view(pool, view=view, limit=limit)
         else:
@@ -713,10 +741,11 @@ class MemoryService:
 
         if view == "now":
             return [item for item in pool if not closed(item)], {}
-        # Who replaced whom, including predecessors that did not rank into the pool themselves.
+        # Who replaced whom, including predecessors that did not rank into the pool themselves. R-22: a
+        # lookup of the rows naming one of the hits as their replacement, not a read of the whole scope.
         wanted = {item.memory.id for item in pool}
         predecessors: dict[str, dict[str, Memory]] = {}
-        for memory in self._repository.list_memories(scope):
+        for memory in self._repository.list_memories_replaced_by(scope, sorted(wanted)):
             target = memory.replaced_by_id
             if target is None or target not in wanted or memory.valid_until is None:
                 continue
@@ -841,6 +870,18 @@ class MemoryService:
         max_chars: int | None = None,
         query: str | None = None,
     ) -> str:
+        """The cited context block for ``hits``, timed as the recall's ``assemble`` stage (R-9)."""
+        with recall_stage("assemble"):
+            return self._assemble_context(scope, hits, max_chars=max_chars, query=query)
+
+    def _assemble_context(
+        self,
+        scope: Scope,
+        hits: list[SearchHitView],
+        *,
+        max_chars: int | None = None,
+        query: str | None = None,
+    ) -> str:
         """The cited context block for ``hits``. ``query`` (the question) lets the round 3 fixes tell when the
         assistant's replies are the evidence (a) and whether a disagreement is about the question (b)."""
         if any(hit.scope != scope for hit in hits):
@@ -864,8 +905,14 @@ class MemoryService:
         # shape and could drift from the real model. The repository is the
         # single source of truth for content.
         results: list[RetrievalResult] = []
+        # R-8: the block is assembled from one read of the hits, not one read per hit. A hit whose record
+        # is gone keeps today's contract: get_memory raises exactly as it did.
+        fetched = {
+            memory.id: memory
+            for memory in self._repository.get_memories(scope, [hit.memory_id for hit in hits])
+        }
         for hit in hits:
-            memory = self._repository.get_memory(scope, hit.memory_id)
+            memory = fetched.get(hit.memory_id) or self._repository.get_memory(scope, hit.memory_id)
             if is_marker(memory):
                 # C1: a marker handed in by id is dropped, exactly as search would have dropped it.
                 continue
@@ -891,9 +938,10 @@ class MemoryService:
         room = assembler.max_chars - len(block)
         if room < MIN_FILL_ROOM:
             return block
-        extra = without_markers(
-            neighbour_memories(self._repository, scope, results, drop_closed=self._truth_resolution)
-        )
+        with recall_stage("neighbours"):
+            extra = without_markers(
+                neighbour_memories(self._repository, scope, results, drop_closed=self._truth_resolution)
+            )
         if not extra:
             return block
         # The caller's items are laid out first, unchanged and in order; these only fill what they left. No search

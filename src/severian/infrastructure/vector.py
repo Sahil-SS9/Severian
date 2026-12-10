@@ -7,12 +7,15 @@ import os
 import re
 import sqlite3
 import struct
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
 from severian.application.message_units import MESSAGE_UNIT_KIND, message_units_enabled
 from severian.application.ports import CanonicalRepository
+from severian.application.retrieval import active_recall, cached_query_vector, recall_stage
 from severian.domain.errors import VectorFormatError
 from severian.domain.hits import VectorHit  # re-export for backward compat (ARCH-03)
 from severian.domain.models import Memory, Scope
@@ -23,8 +26,24 @@ from severian.infrastructure.embedding_metadata import (
     metadata_from_dict,
 )
 from severian.infrastructure.embedding_registry import resolve_embedding_metadata
+from severian.infrastructure.sqlite import StatementDeadline, deadline_connection
 
 _STOPWORDS: frozenset[str] = STOPWORDS  # backward-compat alias (ARCH-03)
+
+
+def vector_cache_enabled() -> bool:
+    """``SEVERIAN_VECTOR_CACHE``: keep each scope's scoring matrix in the process (R-6). On by default."""
+    return os.environ.get("SEVERIAN_VECTOR_CACHE", "").strip().lower() not in {"0", "false", "off", "no"}
+
+
+def vector_cache_max_bytes() -> int:
+    """How much cached matrix one index may hold: ``SEVERIAN_VECTOR_CACHE_MAX_MB``, default 512 MiB."""
+    raw = os.environ.get("SEVERIAN_VECTOR_CACHE_MAX_MB", "").strip()
+    try:
+        megabytes = int(raw)
+    except ValueError:
+        megabytes = 512
+    return max(0, megabytes) * 1024 * 1024
 
 # zero-debt 4.2: the ONLY supported vector storage format is packed
 # little-endian float32 BLOB. Legacy JSON-text rows are never mutated
@@ -247,6 +266,19 @@ class LocalVectorIndex:
         from severian.infrastructure.native_accel import NativeAccelAdapter
 
         self._native_accel: NativeAccelAdapter | None = None
+        # R-6 + LA-K8: each scope's scoring matrix and the stamp it was built from, newest last. A
+        # recall asks the session scope and then the bootstrap one, so a single entry would evict on
+        # every search for every profile that has bootstrap rows. The whole map stays inside the same
+        # byte budget.
+        self._matrix_cache: OrderedDict[tuple[str, ...], tuple[tuple[object, ...], list[str], Any, float]] = (
+            OrderedDict()
+        )
+        self._matrix_cache_bytes = 0
+        # LA-K12: every searching thread reads, promotes and evicts in that map. The matrix build stays
+        # outside the lock; only the map's own operations are guarded.
+        self._matrix_cache_lock = threading.Lock()
+        # Bumped on every write this object makes; PRAGMA data_version covers everyone else's.
+        self._write_seq = 0
         self.connection = sqlite3.connect(self.path, timeout=30, check_same_thread=False)
         self.connection.execute("PRAGMA journal_mode=WAL")
         self.connection.execute("PRAGMA busy_timeout=30000")
@@ -360,9 +392,16 @@ class LocalVectorIndex:
         self.connection.close()
 
     def upsert(self, memory: Memory) -> None:
-        vector = self.embedding.encode(memory.content)
-        self.connection.execute(_UPSERT_SQL, _row(memory, vector))
-        self.connection.commit()
+        try:
+            vector = self.embedding.encode(memory.content)
+            self.connection.execute(_UPSERT_SQL, _row(memory, vector))
+            self.connection.commit()
+        finally:
+            # LA-K7: the counter moves AFTER the row is visible — and on failure too, because a failed
+            # write must invalidate a cache just the same. Bumping it before the encode let a search in
+            # that window stamp its matrix with the new counter while reading the rows from before the
+            # write, and the stamp then matched forever.
+            self._write_seq += 1
 
     def upsert_many(self, memories: list[Memory]) -> None:
         """Bulk upsert in ONE transaction (zero-debt 3.3).
@@ -372,17 +411,24 @@ class LocalVectorIndex:
         """
         if not memories:
             return
-        rows = [_row(memory, self.embedding.encode(memory.content)) for memory in memories]
         try:
+            rows = [_row(memory, self.embedding.encode(memory.content)) for memory in memories]
             self.connection.executemany(_UPSERT_SQL, rows)
             self.connection.commit()
         except Exception:
+            # LA-K11: the batch is one transaction. A failure part-way must leave nothing behind — rows
+            # already written sit in an open transaction on this shared connection, and the next write
+            # would commit them.
             self.connection.rollback()
             raise
+        finally:
+            # LA-K7: after the commit, and on failure.
+            self._write_seq += 1
 
     def delete(self, memory_id: str) -> None:
         self.connection.execute("DELETE FROM memory_vectors WHERE memory_id = ?", (memory_id,))
         self.connection.commit()
+        self._write_seq += 1  # LA-K7: after the commit
 
     def count(self, scope: Scope) -> int:
         return int(
@@ -419,23 +465,33 @@ class LocalVectorIndex:
                 tuple(scope.model_dump().values()),
             )
         self.connection.commit()
+        self._write_seq += 1  # LA-K7: after the commit
 
     def search(self, scope: Scope, query: str, *, limit: int = 20) -> list[VectorHit]:
+        with recall_stage("vectors"):
+            return self._search(scope, query, limit=limit)
+
+    def _search(self, scope: Scope, query: str, *, limit: int) -> list[VectorHit]:
+        """The exact top-k for ``query``; stops at the statement if the recall deadline passes (R-9)."""
+        clock = active_recall()
         # zero-debt audit HIGH 5: query encoding is a SEPARATE contract
         # from document encoding. Embeddings that expose encode_query()
         # (e.g. instruction-prompted Qwen) get their query-side prompt
         # here; documents are ALWAYS encoded with the plain contract.
-        encode_query = getattr(self.embedding, "encode_query", None)
-        if encode_query is not None:
-            query_vector = encode_query(query)
-        else:
-            query_vector = self.embedding.encode(query)
-        if self.connection.execute(
+        with recall_stage("embed"):
+            encode_query = getattr(self.embedding, "encode_query", None)
+            query_vector = cached_query_vector(
+                (str(self.path), query),
+                lambda: encode_query(query) if encode_query is not None else self.embedding.encode(query),
+            )
+        present = self._fetch_rows(
             f"""SELECT 1 FROM memory_vectors
               WHERE tenant_id = ? AND profile_id = ? AND collection_id = ?
                 AND agent_id = ? AND session_id = ?{_unit_filter()} LIMIT 1""",  # noqa: S608 - fixed text
             tuple(scope.model_dump().values()),
-        ).fetchone() is None:
+            clock,
+        )
+        if present is None or not present:
             return []
         if self._native_accel is None:
             from severian.infrastructure.native_accel import NativeAccelAdapter
@@ -465,13 +521,37 @@ class LocalVectorIndex:
             return self._search_numpy(scope, query_vector, limit=limit)
         return self._search_python(self._scope_rows(scope), query_vector, limit=limit)
 
+    def _fetch_rows(self, statement: str, parameters: Any, clock: Any) -> list[Any] | None:
+        """One statement on the vector connection, stopped when the recall deadline passes (R-9).
+
+        ``None`` means the deadline stopped the statement: nothing is left running and the caller
+        returns what it has.
+        """
+        with deadline_connection(self.connection, self.path, clock) as connection:
+            deadline = StatementDeadline(connection, clock)
+            try:
+                rows: list[Any] = connection.execute(statement, parameters).fetchall()
+                return rows
+            except sqlite3.OperationalError as error:
+                if not deadline.stopped(error):
+                    raise
+                if clock is not None:
+                    clock.stop(
+                        "vectors", f"vector statement stopped: recall deadline of {clock.deadline_ms} ms passed"
+                    )
+                return None
+            finally:
+                deadline.clear()
+
     def _scope_rows(self, scope: Scope) -> list[Any]:
-        return self.connection.execute(
+        rows = self._fetch_rows(
             f"""SELECT memory_id, vector, content FROM memory_vectors
               WHERE tenant_id = ? AND profile_id = ? AND collection_id = ?
                 AND agent_id = ? AND session_id = ?{_unit_filter()}""",  # noqa: S608 - fixed text
             tuple(scope.model_dump().values()),
-        ).fetchall()
+            active_recall(),
+        )
+        return rows if rows is not None else []
 
     def _search_python(self, rows: list[Any], query_vector: list[float], *, limit: int) -> list[VectorHit]:
         """The reference exact top-k: unpack, ``math.fsum`` score, sort by (score desc, content, id)."""
@@ -511,21 +591,36 @@ class LocalVectorIndex:
         """
         import numpy as np
 
-        rows = self.connection.execute(
-            f"""SELECT memory_id, vector FROM memory_vectors
-              WHERE tenant_id = ? AND profile_id = ? AND collection_id = ?
-                AND agent_id = ? AND session_id = ?{_unit_filter()}""",  # noqa: S608 - fixed text
-            tuple(scope.model_dump().values()),
-        ).fetchall()
-        if not rows:
-            return []
+        # R-6: the matrix is the same on every search until something writes. The stamp is checked on
+        # every search, and a miss re-reads exactly as before; the results are identical either way.
+        scope_key = self._scope_key(scope)
+        stamp = self._change_stamp() if vector_cache_enabled() else None
+        hit = None
+        if stamp is not None:
+            with self._matrix_cache_lock:
+                entry = self._matrix_cache.get(scope_key)
+                if entry is not None and entry[0] == stamp:
+                    self._matrix_cache.move_to_end(scope_key)
+                    hit = entry
+        if hit is not None:
+            memory_ids, matrix32, row_norm = hit[1], hit[2], hit[3]
+        else:
+            rows = self._fetch_rows(
+                f"""SELECT memory_id, vector FROM memory_vectors
+                  WHERE tenant_id = ? AND profile_id = ? AND collection_id = ?
+                    AND agent_id = ? AND session_id = ?{_unit_filter()}""",  # noqa: S608 - fixed text
+                tuple(scope.model_dump().values()),
+                active_recall(),
+            )
+            if not rows:
+                return []
+            memory_ids, matrix32, row_norm = self._build_matrix(rows)
+            # LA-K7: a write that lands between the stamp and the fetch would leave this matrix short a
+            # row with a stamp that still matches afterwards, so the stamp is read again before caching.
+            if stamp is not None and self._change_stamp() == stamp:
+                self._cache_matrix(scope_key, stamp, memory_ids, matrix32, row_norm)
         dim = self.embedding.dimension
-        width = dim * struct.calcsize("<f")
-        for _memory_id, blob in rows:
-            if len(blob) != width:
-                _unpack_vector(blob, dim)  # raises the reference VectorFormatError
-        n = len(rows)
-        matrix32 = np.frombuffer(b"".join(row[1] for row in rows), dtype="<f4").reshape(n, dim)
+        n = len(memory_ids)
         if not bool(np.isfinite(matrix32).all()):
             raise VectorFormatError("vector blob contains non-finite components")
         # Scores in float32 straight from the stored matrix: no float64 copy of the whole scope (a
@@ -535,7 +630,6 @@ class LocalVectorIndex:
         with np.errstate(over="ignore", invalid="ignore"):
             query32 = np.asarray(query_vector, dtype=np.float32)
             scores = matrix32 @ query32
-            row_norm = float(np.sqrt(np.max(np.einsum("ij,ij->i", matrix32, matrix32, dtype=np.float64))))
         query_norm = math.sqrt(math.fsum(value * value for value in query_vector))
         if not (bool(np.isfinite(scores).all()) and math.isfinite(row_norm) and math.isfinite(query_norm)):
             return self._search_python(self._scope_rows(scope), query_vector, limit=limit)
@@ -545,7 +639,7 @@ class LocalVectorIndex:
             candidates = np.flatnonzero(scores >= kth - 2.0 * tol)
         else:
             candidates = np.arange(n)
-        picked = [str(rows[int(i)][0]) for i in candidates]
+        picked = [str(memory_ids[int(i)]) for i in candidates]
         contents = self._contents(picked)
         scored: list[tuple[float, str, str]] = []
         for index, memory_id in zip(candidates, picked, strict=True):
@@ -553,6 +647,60 @@ class LocalVectorIndex:
             scored.append((-_exact_score(query_vector, vector), contents[memory_id], memory_id))
         scored.sort()
         return [VectorHit(memory_id=memory_id, score=-negative) for negative, _content, memory_id in scored[:limit]]
+
+    def _build_matrix(self, rows: list[Any]) -> tuple[list[str], Any, float]:
+        """``(memory_ids, float32 matrix)`` from ``(memory_id, blob)`` rows; same validation as before."""
+        import numpy as np
+
+        dim = self.embedding.dimension
+        width = dim * struct.calcsize("<f")
+        for _memory_id, blob in rows:
+            if len(blob) != width:
+                _unpack_vector(blob, dim)  # raises the reference VectorFormatError
+        matrix = np.frombuffer(b"".join(row[1] for row in rows), dtype="<f4").reshape(len(rows), dim)
+        import numpy as _np
+
+        # The largest row norm bounds the float32 error (see the docstring). It is a property of the
+        # stored rows, so it is computed once with the matrix and cached beside it (R-6).
+        row_norm = float(_np.sqrt(_np.max(_np.einsum("ij,ij->i", matrix, matrix, dtype=_np.float64))))
+        return [str(row[0]) for row in rows], matrix, row_norm
+
+    def _cache_matrix(
+        self,
+        scope_key: tuple[str, ...],
+        stamp: tuple[object, ...],
+        memory_ids: list[str],
+        matrix32: Any,
+        row_norm: float,
+    ) -> None:
+        """Keep this scope's matrix, evicting the least recently used until the byte budget holds (R-6)."""
+        size = int(matrix32.nbytes)
+        budget = vector_cache_max_bytes()
+        if size > budget:
+            return
+        with self._matrix_cache_lock:
+            previous = self._matrix_cache.pop(scope_key, None)
+            if previous is not None:
+                self._matrix_cache_bytes -= int(previous[2].nbytes)
+            self._matrix_cache[scope_key] = (stamp, memory_ids, matrix32, row_norm)
+            self._matrix_cache_bytes += size
+            while self._matrix_cache_bytes > budget and len(self._matrix_cache) > 1:
+                _evicted_key, evicted = self._matrix_cache.popitem(last=False)
+                self._matrix_cache_bytes -= int(evicted[2].nbytes)
+
+    def _change_stamp(self) -> tuple[object, ...]:
+        """A cheap stamp that changes on any write to the index file, by this object or another one.
+
+        ``PRAGMA data_version`` changes when ANOTHER connection commits; writes on this connection do
+        not move it, so this object's own write counter is part of the stamp. Both are cheap: no table
+        read, no page scan.
+        """
+        version = int(self.connection.execute("PRAGMA data_version").fetchone()[0])
+        return (self._write_seq, version)
+
+    def _scope_key(self, scope: Scope) -> tuple[str, ...]:
+        """The cache key for a scope: its five dimensions plus the unit-filter state."""
+        return tuple(str(value) for value in scope.model_dump().values()) + (_unit_filter(),)
 
     def _contents(self, memory_ids: list[str]) -> dict[str, str]:
         found: dict[str, str] = {}

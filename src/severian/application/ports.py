@@ -237,6 +237,13 @@ class ScopedCanonicalPort(Protocol):
         """
         ...
     def get_memory(self, scope: Scope, memory_id: str) -> Memory: ...
+    def get_memories(self, scope: Scope, memory_ids: Sequence[str]) -> list[Memory]:
+        """Every memory in scope among ``memory_ids``, in one read (R-8).
+
+        The batched form of :meth:`get_memory`: a recall that ranked a hundred candidates read them one
+        statement at a time. Ids that are not in the scope are simply absent from the result.
+        """
+        ...
     def count_memories(self, scope: Scope) -> int: ...
     def list_memories(self, scope: Scope) -> list[Memory]: ...
     def list_session_observations(self, scope: Scope, session_ids: list[str]) -> list[Observation]:
@@ -245,6 +252,43 @@ class ScopedCanonicalPort(Protocol):
 
     def list_memories_for_observations(self, scope: Scope, observation_ids: list[str]) -> list[Memory]:
         """Active memories in scope derived from any of the given observations."""
+        ...
+
+    def turn_sessions(self, scope: Scope, observation_ids: Sequence[str]) -> dict[str, str]:
+        """``observation_id -> conversation`` for these turns, from the turn index (R-7).
+
+        The index is written with every memory, so the neighbour fill can learn a hit's conversation
+        without reading every observation's payload.
+        """
+        ...
+
+    def session_turns(self, scope: Scope, session_ids: Sequence[str]) -> list[tuple[str, str]]:
+        """The turns of these conversations, in conversation order, from the turn index (R-7)."""
+        ...
+
+    def memories_for_turns(self, scope: Scope, observation_ids: Sequence[str]) -> list[Memory]:
+        """ACTIVE memories derived from any of these turns, from the turn index (R-7)."""
+        ...
+
+    def backfill_memory_sources(self, *, apply: bool = False) -> dict[str, int]:
+        """Create the missing turn→memory links; a dry run (``apply=False``) writes nothing (R-7)."""
+        ...
+
+    def memory_sources_complete(self) -> bool:
+        """True when a successful backfill has certified the turn index complete (R-7)."""
+        ...
+
+    def clear_memory_sources(self) -> int:
+        """Delete every turn→memory link: the way back to the pre-R-7 state (R-7)."""
+        ...
+
+    def list_memories_replaced_by(self, scope: Scope, replacement_ids: Sequence[str]) -> list[Memory]:
+        """ACTIVE memories in scope whose ``replaced_by_id`` is one of ``replacement_ids``.
+
+        The bounded form of "which memories did these replace": reads only the rows that name one of
+        ``replacement_ids`` as their replacement, never the whole scope. A closed memory that is also
+        superseded is excluded, exactly as ``list_memories`` excludes it.
+        """
         ...
 
     def list_trigger_memories(self, scope: Scope) -> list[Memory]:
@@ -510,7 +554,13 @@ class LexicalIndex(Protocol):
     def delete(self, memory_id: str) -> None: ...
     def count(self, scope: Scope) -> int: ...
     def clear(self, scope: Scope | None = None) -> None: ...
-    def search(self, scope: Scope, query: str, *, limit: int = 20) -> list[Any]: ...
+    def search(self, scope: Scope, query: str, *, limit: int = 20, excerpts: bool = True) -> list[Any]:
+        """Lexical matches. ``excerpts=False`` lets an index skip the highlighted excerpt (R-21a).
+
+        The default is today's behaviour: a caller that wants ``hit.snippet`` gets it. The retrieval
+        pipeline never reads it, and on a long message building it is most of the stage.
+        """
+        ...
     def search_cues(self, scope: Scope, query: str, *, limit: int = 20) -> list[Any]:
         """Memories whose Step 4 cues match ``query``; indexes without a cue table return nothing."""
         return []

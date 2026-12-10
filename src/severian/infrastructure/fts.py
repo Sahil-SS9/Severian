@@ -4,11 +4,14 @@ import os
 import re
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 from severian.application.message_units import MESSAGE_UNIT_KIND, message_units_enabled
 from severian.application.ports import CanonicalRepository
+from severian.application.retrieval import active_recall, recall_stage
 from severian.domain.hits import FTSHit  # re-export for backward compat (ARCH-03)
 from severian.domain.models import Memory, Scope
+from severian.infrastructure.sqlite import StatementDeadline, deadline_connection
 from severian.infrastructure.vector import _STOPWORDS
 
 _TOKEN_RE = re.compile(r"[\w]+", flags=re.UNICODE)
@@ -38,6 +41,11 @@ def _restrict_private(path: str | Path) -> None:
             os.chmod(candidate, 0o600)
         except FileNotFoundError:
             pass
+
+
+def _distinct_terms_enabled() -> bool:
+    """``SEVERIAN_FTS_DISTINCT_TERMS``: send each query word once (R-21b). Off: today's behaviour."""
+    return os.environ.get("SEVERIAN_FTS_DISTINCT_TERMS", "").strip().lower() in {"1", "true", "on", "yes"}
 
 
 class FTS5Index:
@@ -243,6 +251,19 @@ class FTS5Index:
             for token in re.findall(r"[\w]+", query, flags=re.UNICODE)
             if token.casefold() not in operator_tokens and token.casefold() not in _STOPWORDS
         ]
+        if _distinct_terms_enabled():
+            # R-21b: a long message repeats words (the 7,823-character sample turn is 1,084 tokens and
+            # 232 distinct words), and every token becomes its own OR term. One term per distinct word is
+            # cheaper, but it changes ranking, so it is a switch: off sends exactly the terms above.
+            seen: set[str] = set()
+            distinct: list[str] = []
+            for token in tokens:
+                key = token.casefold()
+                if key in seen:
+                    continue
+                seen.add(key)
+                distinct.append(token)
+            tokens = distinct
         # OR semantics: a natural-language query contains filler words
         # that never match, so AND (FTS5 default) returns nothing for
         # almost every real query. BM25 ranks rarer terms far above
@@ -253,29 +274,55 @@ class FTS5Index:
     def is_searchable(cls, query: str) -> bool:
         return bool(cls._match_query(query))
 
-    def search(self, scope: Scope, query: str, *, limit: int = 20) -> list[FTSHit]:
+    def search(self, scope: Scope, query: str, *, limit: int = 20, excerpts: bool = True) -> list[FTSHit]:
+        with recall_stage("words"):
+            return self._search_within_deadline(scope, query, limit=limit, excerpts=excerpts)
+
+    def _search_within_deadline(self, scope: Scope, query: str, *, limit: int, excerpts: bool) -> list[FTSHit]:
+        """The lexical search, with the running statement stopped when the recall deadline passes."""
         match = self._match_query(query)
         if not match:
             return []
-        rows = self._search_table("memory_fts", match, scope, limit)
+        clock = active_recall()
+        rows = self._search_table("memory_fts", match, scope, limit, clock, excerpts)
         if message_units_enabled():
             # Switch on: units compete for the same slots, merged on the same key the SQL orders by.
-            units = self._search_table(_UNIT_TABLE, match, scope, limit)
+            units = self._search_table(_UNIT_TABLE, match, scope, limit, clock, excerpts)
             rows = sorted([*rows, *units], key=lambda row: (row[1], row[3], row[0]))[:limit]
         # Switch off (0.6.4): only memory_fts, whose rows and BM25 statistics hold no unit, so the
         # result is byte-identical to the same store before any unit was added.
         return [FTSHit(memory_id=row[0], score=float(-row[1]), snippet=row[2]) for row in rows]
 
-    def _search_table(self, table: str, match: str, scope: Scope, limit: int) -> list[tuple[str, float, str, str]]:
-        rows = self.connection.execute(
-            f"""SELECT memory_id, bm25({table}) AS rank,
-                      snippet({table}, 6, '[', ']', '...', 16), content
-               FROM {table}
-               WHERE {table} MATCH ?
-                 AND {_SCOPE_WHERE}
-               ORDER BY rank, content, memory_id LIMIT ?""",  # noqa: S608 - fixed names
-            (match, *scope.model_dump().values(), limit),
-        ).fetchall()
+    def _search_table(
+        self, table: str, match: str, scope: Scope, limit: int, clock: Any = None, excerpts: bool = True
+    ) -> list[tuple[str, float, str, str]]:
+        # R-21a: the excerpt is built by SQLite for every row the cursor visits, and on a long message it
+        # is most of the stage. Nothing in the product reads FTSHit.snippet, so the recall asks for none
+        # and the statement returns an empty excerpt instead of running snippet() at all. Ids, scores and
+        # order are untouched: the sort key is the same and the column is only a projection.
+        excerpt_column = f"snippet({table}, 6, '[', ']', '...', 16)" if excerpts else "''"
+        with deadline_connection(self.connection, self.path, clock) as connection:
+            deadline = StatementDeadline(connection, clock)
+            try:
+                rows = connection.execute(
+                    f"""SELECT memory_id, bm25({table}) AS rank,
+                              {excerpt_column}, content
+                       FROM {table}
+                       WHERE {table} MATCH ?
+                         AND {_SCOPE_WHERE}
+                       ORDER BY rank, content, memory_id LIMIT ?""",  # noqa: S608 - fixed names
+                    (match, *scope.model_dump().values(), limit),
+                ).fetchall()
+            except sqlite3.OperationalError as error:
+                if not deadline.stopped(error):
+                    raise
+                # The deadline passed while the statement ran: it is stopped, nothing keeps running, and
+                # the recall goes on with what it has (R-9).
+                if clock is not None:
+                    clock.stop("words", f"search statement stopped: recall deadline of {clock.deadline_ms} ms passed")
+                return []
+            finally:
+                deadline.clear()
         return [(str(row[0]), float(row[1]), str(row[2]), str(row[3])) for row in rows]
 
     def search_cues(self, scope: Scope, query: str, *, limit: int = 20) -> list[FTSHit]:

@@ -41,6 +41,7 @@ from severian.application.anticipation import MAX_REMINDERS
 from severian.application.derivation import DerivationGateway
 from severian.application.eventtime import parse_time
 from severian.application.note_listing import InvalidCursorError, note_listing
+from severian.application.retrieval import RecallClock, query_vectors_cached, recall_clock
 from severian.application.service import SEARCH_VIEWS, MemoryService
 from severian.domain.errors import ConflictError, NotFoundError
 from severian.domain.models import Scope, TaskNote
@@ -294,6 +295,8 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
         self._session_id: str | None = None
         # Step 4: reminders already shown in the current session (memory ids), so none repeats.
         self._reminded: set[str] = set()
+        # R-9: the stage timings of the last recall (milliseconds only), read by tools and probes.
+        self.last_recall_timings: dict[str, Any] | None = None
         self._derived_scope = False
         self._writes_enabled = True
         self._platform: str | None = None
@@ -557,6 +560,38 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
         return f"[Reminders: instructions you were given earlier that apply now.]\n{lines}"
 
     def _prefetch_context(self, query: str, *, session_id: str = "", **kwargs: Any) -> str:
+        """Search and return source-cited bounded context, timed as one recall (R-9).
+
+        The recall carries a deadline from ``SEVERIAN_RECALL_DEADLINE_MS`` (unset = no limit): when
+        it passes, the running search statement is stopped and the recall returns what it has, with
+        the reason logged. Its stage timings (milliseconds only) are kept on ``last_recall_timings``.
+        """
+        clock = RecallClock.from_env()
+        with recall_clock(clock), query_vectors_cached():
+            try:
+                return self._prefetch_recall(query, session_id=session_id, **kwargs)
+            finally:
+                record = clock.record()
+                self.last_recall_timings = record
+                self._log_recall(record)
+
+    @staticmethod
+    def _log_recall(record: dict[str, Any]) -> None:
+        """One line per recall: the numbers when a deadline stopped it, else at debug level."""
+        if record["stopped"]:
+            logger.info(
+                "severian recall stopped: %s (deadline_ms=%s, stages_ms=%s, total_ms=%s)",
+                record["reason"],
+                record["deadline_ms"],
+                record["stages_ms"],
+                record["total_ms"],
+            )
+        else:
+            logger.debug(
+                "severian recall stages_ms=%s total_ms=%s", record["stages_ms"], record["total_ms"]
+            )
+
+    def _prefetch_recall(self, query: str, *, session_id: str = "", **kwargs: Any) -> str:
         """Search and return source-cited bounded context.
 
         The context is assembled from search hits using the service's
@@ -591,12 +626,20 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
             derive=derive,
             gateway=self._gateway,
         )
-        bootstrap_hits = self._service.search(
-            bootstrap_scope,
-            query=query,
-            limit=limit,
-            derive=derive,
-            gateway=self._gateway,
+        # R-8: a profile with no bootstrap rows was paying two full searches to find nothing (A10: 5% of
+        # the words time). One count answers it, and on the common case the recall reads each index once.
+        bootstrap_hits = (
+            self._service.search(
+                bootstrap_scope,
+                query=query,
+                limit=limit,
+                derive=derive,
+                gateway=self._gateway,
+            )
+            # A bootstrap scope with no memories has nothing to find, but with derive=True it may still
+            # have observations to derive, so the skip only applies when no derivation was asked for.
+            if derive or self._service.count_memories(bootstrap_scope)
+            else []
         )
         if not bootstrap_hits:
             return self._service.assemble_context(

@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Sequence
-from dataclasses import dataclass, replace
+import time
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from typing import Any
 
 from severian.application.compactcites import frame
 from severian.application.eventtime import TimeWindow, as_utc, message_time
@@ -78,6 +82,185 @@ def link_names(content: str) -> list[str]:
         if words and " ".join(words) not in names:
             names.append(" ".join(words))
     return names
+
+
+#: The stages one recall reports, in the order they run. ``vectors`` is inclusive of ``embed``,
+#: exactly as the Phase 1 profile measured them.
+RECALL_STAGES = ("embed", "words", "vectors", "rerank", "neighbours", "assemble")
+
+
+def recall_deadline_ms() -> int | None:
+    """``SEVERIAN_RECALL_DEADLINE_MS``: the limit for one recall (milliseconds), or None for no limit.
+
+    Unset or blank means no limit, which is today's behaviour exactly. A malformed value is also no
+    limit: a bad setting must never silently shorten every recall.
+    """
+    raw = os.environ.get("SEVERIAN_RECALL_DEADLINE_MS", "").strip()
+    if not raw:
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        return None
+    if value <= 0:
+        # LA-K4: zero and negatives mean no limit, exactly like a malformed value. A deadline that has
+        # already passed on every recall would empty every recall, which is never what "0" means.
+        return None
+    return value
+
+
+@dataclass
+class RecallClock:
+    """One recall's stage timings and, when set, its deadline (R-9).
+
+    Numbers only: no memory text and no query text ever enters the record. The clock is carried to
+    the indexes by the caller and read by them (a statement guard stops a running search when the
+    deadline passes), so nothing below has to import it.
+    """
+
+    deadline_ms: int | None = None
+    started: float = field(default_factory=time.perf_counter)
+    stages_ms: dict[str, float] = field(default_factory=dict)
+    stopped_stage: str | None = None
+    reason: str | None = None
+
+    @classmethod
+    def from_env(cls) -> RecallClock:
+        """A clock carrying the configured deadline (``SEVERIAN_RECALL_DEADLINE_MS``)."""
+        return cls(deadline_ms=recall_deadline_ms())
+
+    def elapsed_ms(self) -> float:
+        return (time.perf_counter() - self.started) * 1000.0
+
+    def remaining_ms(self) -> float | None:
+        """Milliseconds left before the deadline; None when there is no deadline."""
+        if self.deadline_ms is None:
+            return None
+        return self.deadline_ms - self.elapsed_ms()
+
+    def expired(self) -> bool:
+        """True once the deadline has passed. Always False with no deadline set."""
+        remaining = self.remaining_ms()
+        return remaining is not None and remaining <= 0.0
+
+    def add(self, stage: str, ms: float) -> None:
+        self.stages_ms[stage] = self.stages_ms.get(stage, 0.0) + ms
+
+    def stop(self, stage: str | None, reason: str) -> None:
+        """Record why the recall stopped. The first stop wins; later stages never overwrite it."""
+        if self.stopped_stage is None and self.reason is None:
+            self.stopped_stage = stage
+            self.reason = reason
+
+    @contextmanager
+    def stage(self, name: str) -> Iterator[None]:
+        """Time one stage; name it as the stalled stage when the deadline passes during it."""
+        start = time.perf_counter()
+        try:
+            yield
+        finally:
+            self.add(name, (time.perf_counter() - start) * 1000.0)
+            if self.expired():
+                self.stop(name, f"recall deadline of {self.deadline_ms} ms passed in the {name} stage")
+
+    def record(self) -> dict[str, Any]:
+        """The recall's numbers: milliseconds per stage, the total, and any stop reason."""
+        stages = {name: round(self.stages_ms[name], 3) for name in RECALL_STAGES if name in self.stages_ms}
+        return {
+            "stages_ms": stages,
+            "total_ms": round(self.elapsed_ms(), 3),
+            "deadline_ms": self.deadline_ms,
+            "stopped": self.stopped_stage is not None or self.reason is not None,
+            "stopped_stage": self.stopped_stage,
+            "reason": self.reason,
+        }
+
+
+_ACTIVE_RECALL: ContextVar[RecallClock | None] = ContextVar("severian_recall_clock", default=None)
+
+
+def active_recall() -> RecallClock | None:
+    """The clock of the recall in progress on this thread, or None."""
+    return _ACTIVE_RECALL.get()
+
+
+@contextmanager
+def recall_clock(clock: RecallClock | None) -> Iterator[RecallClock | None]:
+    """Run ``clock`` as the recall's clock for the duration of the block (None = no recall)."""
+    token = _ACTIVE_RECALL.set(clock)
+    try:
+        yield clock
+    finally:
+        _ACTIVE_RECALL.reset(token)
+
+
+@contextmanager
+def recall_stage(name: str) -> Iterator[None]:
+    """Time one stage of the recall in progress; a no-op when no clock is active."""
+    clock = _ACTIVE_RECALL.get()
+    if clock is None:
+        yield
+        return
+    with clock.stage(name):
+        yield
+
+
+#: What a server says when it cancels a statement whose deadline fired.
+DEADLINE_CANCELLATION_MARKERS = (
+    "statement timeout",
+    "canceling statement",
+    "cancelling statement",
+    "cancelled",
+    "canceled",
+)
+
+
+def stop_recall_on_deadline(error: BaseException, stage: str) -> bool:
+    """True when this error is the recall deadline's own statement cancellation (LA-K2).
+
+    PostgreSQL enforces the deadline with ``statement_timeout``, so the server cancels the statement and
+    the driver raises. That is the recall stopping, not a fault: the stop is recorded on the clock, with
+    the stage that was running and the reason, and the caller returns what it has. Anything else is
+    re-raised untouched — only an error that arrives while the clock has expired, and that says the
+    statement was cancelled, is treated as the deadline's.
+    """
+    clock = active_recall()
+    if clock is None or not clock.expired():
+        return False
+    text = f"{error}".casefold()
+    if not any(marker in text for marker in DEADLINE_CANCELLATION_MARKERS):
+        return False
+    clock.stop(
+        stage,
+        f"statement stopped by the server: recall deadline of {clock.deadline_ms} ms passed in the {stage} stage",
+    )
+    return True
+
+
+#: The query vectors of the recall in progress, so one question asked of two scopes is encoded once.
+_QUERY_VECTORS: ContextVar[dict[tuple[str, str], list[float]] | None] = ContextVar(
+    "severian_query_vectors", default=None
+)
+
+
+@contextmanager
+def query_vectors_cached() -> Iterator[None]:
+    """Encode one query once for the whole recall (R-8)."""
+    token = _QUERY_VECTORS.set({})
+    try:
+        yield
+    finally:
+        _QUERY_VECTORS.reset(token)
+
+
+def cached_query_vector(key: tuple[str, str], encode: Callable[[], list[float]]) -> list[float]:
+    """The query vector for ``key``, encoded once per recall; ``encode`` runs outside a recall."""
+    cache = _QUERY_VECTORS.get()
+    if cache is None:
+        return encode()
+    if key not in cache:
+        cache[key] = encode()
+    return cache[key]
 
 
 @dataclass(frozen=True)
@@ -203,8 +386,19 @@ class RetrievalService:
             ][:limit]
         if not self.lexical.is_searchable(query):
             return []
-        lexical_hits = self.lexical.search(scope, query, limit=max(limit, 50))
+        clock = active_recall()
+        # R-21a: the pipeline reads ids and scores only, so it does not pay for the excerpt.
+        lexical_hits = self.lexical.search(scope, query, limit=max(limit, 50), excerpts=False)
+        if clock is not None and clock.expired():
+            # The deadline passed during the words stage: the statement was stopped (or finished just
+            # after the limit), nothing is ranked yet, so the recall returns what it has (R-9) and says
+            # so in the record (LA-K3).
+            clock.stop("words", f"recall deadline of {clock.deadline_ms} ms passed before anything was ranked")
+            return []
         vector_hits = self.vector.search(scope, query, limit=max(limit, 50))
+        if clock is not None and clock.expired():
+            clock.stop("vectors", f"recall deadline of {clock.deadline_ms} ms passed after the vectors stage")
+            return []
         lexical_by_id = {hit.memory_id: hit for hit in lexical_hits}
         # Step 4 cue channel: memories whose "when needed" cues match the question. Off at weight 0.
         cue_hits = (
@@ -229,8 +423,11 @@ class RetrievalService:
         demote_assistant = assistant_weights_enabled() and not asks_what_was_said(stripped)
         ids = set(lexical_by_id) | set(vector_by_id) | set(cue_rank_by_id)
         ranked: list[RetrievalResult] = []
+        # R-8: one read for every candidate, not one read per candidate. A row the store no longer has
+        # keeps today's contract: get_memory raises exactly as it did.
+        candidates = {memory.id: memory for memory in self.repository.get_memories(scope, sorted(ids))}
         for memory_id in ids:
-            memory = self.repository.get_memory(scope, memory_id)
+            memory = candidates.get(memory_id) or self.repository.get_memory(scope, memory_id)
             if is_marker(memory):
                 # C1: a marker is never a search result, so it must not consume a rank position
                 # or a result slot either.
@@ -364,7 +561,7 @@ class RetrievalService:
                 if name.casefold() in searched:
                     continue
                 searched.add(name.casefold())
-                for hit in self.lexical.search(scope, name, limit=10):
+                for hit in self.lexical.search(scope, name, limit=10, excerpts=False):
                     if hit.memory_id in present:
                         continue
                     memory = self.repository.get_memory(scope, hit.memory_id)

@@ -48,6 +48,10 @@ class NeighbourReads(Protocol):
 
     def list_memories_for_observations(self, scope: Scope, observation_ids: list[str]) -> list[Memory]: ...
 
+    def memories_for_turns(self, scope: Scope, observation_ids: Sequence[str]) -> list[Memory]: ...
+
+    def memory_sources_complete(self) -> bool: ...
+
 
 #: Turns either side of a shown item that may be appended.
 FILL_WINDOW = 2
@@ -93,6 +97,21 @@ def neighbour_window() -> int:
 def fill_seeds() -> int:
     """How many of the shown items to expand (``SEVERIAN_FILL_SEEDS``, 1 to 10)."""
     return _bounded("SEVERIAN_FILL_SEEDS", FILL_SEEDS, 1, MAX_SEEDS)
+
+
+def _memories_for_turns(repository: NeighbourReads, scope: Scope, observation_ids: list[str]) -> list[Memory]:
+    """Memories for exactly the turns the fill already selected (R-7).
+
+    The window, its ordering and which turns it selects are the existing ones; only the memory read
+    changes. The index answers it when a backfill has certified it complete, and the old read answers
+    otherwise — a missing index, an interrupted backfill, a rollback, or an index that comes back empty
+    all fall back, so a partial index can never change what the fill appends.
+    """
+    if repository.memory_sources_complete():
+        found = repository.memories_for_turns(scope, observation_ids)
+        if found:
+            return found
+    return repository.list_memories_for_observations(scope, observation_ids)
 
 
 def neighbour_memories(
@@ -165,7 +184,7 @@ def neighbour_memories(
         return []
 
     by_observation: dict[str, list[Memory]] = {}
-    for memory in repository.list_memories_for_observations(scope, sorted(set(wanted))):
+    for memory in _memories_for_turns(repository, scope, sorted(set(wanted))):
         for observation_id in memory.source_observation_ids:
             by_observation.setdefault(observation_id, []).append(memory)
 

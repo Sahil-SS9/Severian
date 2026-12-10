@@ -13,7 +13,7 @@ These tests assert that:
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -218,6 +218,62 @@ class _FakeRepository:
     def list_memories_for_observations(self, scope: Scope, observation_ids: list[str]) -> list[Memory]:
         wanted = set(observation_ids)
         return [m for m in self.list_memories(scope) if wanted.intersection(m.source_observation_ids)]
+
+    def get_memories(self, scope: Scope, memory_ids: Sequence[str]) -> list[Memory]:
+        wanted = {str(value) for value in memory_ids}
+        return [memory for memory in self.list_memories_history(scope) if memory.id in wanted]
+
+    def turn_sessions(self, scope: Scope, observation_ids: Sequence[str]) -> dict[str, str]:
+        wanted = {str(value) for value in observation_ids}
+        return {
+            observation.id: str((observation.source or {}).get("session_id", "")).strip()
+            for observation in self.list_observations(scope)
+            if observation.id in wanted
+        }
+
+    def session_turns(self, scope: Scope, session_ids: Sequence[str]) -> list[tuple[str, str]]:
+        wanted = {str(value) for value in session_ids}
+        turns = [
+            observation
+            for observation in self.list_observations(scope)
+            if str((observation.source or {}).get("session_id", "")).strip() in wanted
+            and self._turns_are_indexed(scope, observation.id)
+        ]
+        turns.sort(key=lambda observation: (
+            int(str(observation.source.get("turn", "0"))) if str(observation.source.get("turn", "")).isdigit() else 0,
+            observation.created_at.timestamp(),
+            observation.id,
+        ))
+        return [
+            (observation.id, str((observation.source or {}).get("session_id", "")).strip())
+            for observation in turns
+        ]
+
+    def memories_for_turns(self, scope: Scope, observation_ids: Sequence[str]) -> list[Memory]:
+        wanted = {str(value) for value in observation_ids}
+        return [
+            memory
+            for memory in self.list_memories(scope)
+            if wanted.intersection(memory.source_observation_ids)
+        ]
+
+    def _turns_are_indexed(self, scope: Scope, observation_id: str) -> bool:
+        return any(observation_id in memory.source_observation_ids for memory in self.list_memories(scope))
+
+    def backfill_memory_sources(self, *, apply: bool = False) -> dict[str, int]:
+        # The fake builds its links on write and keeps no separate table: nothing to backfill.
+        return {"memories": 0, "links": 0, "missing": 0, "written": 0}
+
+    def memory_sources_complete(self) -> bool:
+        # The fake links on write and has no separate table: nothing to backfill, so never complete.
+        return False
+
+    def clear_memory_sources(self) -> int:
+        return 0
+
+    def list_memories_replaced_by(self, scope: Scope, replacement_ids: Sequence[str]) -> list[Memory]:
+        wanted = {str(value) for value in replacement_ids}
+        return [m for m in self.list_memories(scope) if m.replaced_by_id in wanted]
 
     def list_trigger_memories(self, scope: Scope) -> list[Memory]:
         return [m for m in self.list_memories(scope) if m.trigger is not None]
@@ -723,6 +779,116 @@ def test_sqlite_batch_memory_lookup_is_scope_aware(tmp_path: Path) -> None:
     assert len(repo.list_memories(scope_a)) == 1
     assert len(repo.list_memories(scope_b)) == 1
     repo.close()
+
+
+def test_the_fake_and_sqlite_agree_on_a_batched_memory_read(tmp_path: Path) -> None:
+    """R-8: get_memories returns the same rows on the fake and on SQLite, and nothing out of scope."""
+    scope = _scope(tenant_id="t-batch", collection_id="c-batch")
+    other = _scope(tenant_id="t-batch-other", collection_id="c-batch-other")
+
+    def build(repo: Any) -> list[str]:
+        repo.create_collection(Collection(id="c-batch", tenant_id="t-batch", name="Batch"))
+        repo.create_collection(Collection(id="c-batch-other", tenant_id="t-batch-other", name="Other"))
+        ids: list[str] = []
+        for number in range(3):
+            turn = repo.add_observation(Observation(scope=scope, content=f"turn {number}"))
+            repo.add_memory(
+                Memory(
+                    id=f"batch-{number}",
+                    scope=scope,
+                    kind="fact",
+                    content=f"fact {number}",
+                    source_observation_ids=[turn.id],
+                    model_id="test",
+                    prompt_version="v1",
+                    confidence=1.0,
+                )
+            )
+            ids.append(f"batch-{number}")
+        other_turn = repo.add_observation(Observation(scope=other, content="elsewhere"))
+        repo.add_memory(
+            Memory(
+                id="batch-elsewhere",
+                scope=other,
+                kind="fact",
+                content="not in this scope",
+                source_observation_ids=[other_turn.id],
+                model_id="test",
+                prompt_version="v1",
+                confidence=1.0,
+            )
+        )
+        return ids
+
+    fake = _FakeRepository()
+    build(fake)
+    sqlite_repo = SQLiteRepository(tmp_path / "batched.db")
+    sqlite_repo.initialize()
+    try:
+        build(sqlite_repo)
+        wanted = ["batch-0", "batch-2", "batch-elsewhere", "missing"]
+        for repo in (fake, sqlite_repo):
+            found = {memory.id for memory in repo.get_memories(scope, wanted)}
+            assert found == {"batch-0", "batch-2"}, f"{type(repo).__name__} returned {found}"
+            assert repo.get_memories(scope, []) == []
+    finally:
+        sqlite_repo.close()
+
+
+def test_the_fake_and_sqlite_agree_on_memories_replaced_by(tmp_path: Path) -> None:
+    """R-22: the bounded replacement lookup returns the same rows on the fake and on SQLite."""
+    scope = _scope(tenant_id="t-replaced-by", collection_id="c-replaced-by")
+    now = datetime(2024, 6, 1, 12, 0, tzinfo=UTC)
+
+    def build(repo: Any) -> dict[str, str]:
+        repo.create_collection(Collection(id="c-replaced-by", tenant_id="t-replaced-by", name="Replaced by"))
+        ids: dict[str, str] = {}
+        for number in range(2):
+            old_turn = repo.add_observation(Observation(scope=scope, content=f"turn old {number}"))
+            old = Memory(
+                id=f"old-{number}",
+                scope=scope,
+                kind="fact",
+                content=f"codename was old{number}",
+                source_observation_ids=[old_turn.id],
+                model_id="test",
+                prompt_version="v1",
+                confidence=1.0,
+                created_at=now - timedelta(days=30),
+            )
+            repo.add_memory(old)
+            new_turn = repo.add_observation(Observation(scope=scope, content=f"turn new {number}"))
+            new = Memory(
+                id=f"new-{number}",
+                scope=scope,
+                kind="fact",
+                content=f"codename is new{number}",
+                source_observation_ids=[new_turn.id],
+                model_id="test",
+                prompt_version="v1",
+                confidence=1.0,
+                created_at=now - timedelta(days=2),
+            )
+            repo.add_memory(new)
+            assert repo.close_memory(scope, old.id, valid_until=now - timedelta(days=2), replaced_by_id=new.id)
+            ids[f"old{number}"] = old.id
+            ids[f"new{number}"] = new.id
+        return ids
+
+    fake = _FakeRepository()
+    fake_ids = build(fake)
+    sqlite_repo = SQLiteRepository(tmp_path / "replaced_by.db")
+    sqlite_repo.initialize()
+    try:
+        sqlite_ids = build(sqlite_repo)
+        fake_found = fake.list_memories_replaced_by(scope, [fake_ids["new0"]])
+        sqlite_found = sqlite_repo.list_memories_replaced_by(scope, [sqlite_ids["new0"]])
+        assert [memory.id for memory in fake_found] == ["old-0"]
+        assert [memory.id for memory in sqlite_found] == ["old-0"]
+        assert fake.list_memories_replaced_by(scope, []) == []
+        assert sqlite_repo.list_memories_replaced_by(scope, []) == []
+    finally:
+        sqlite_repo.close()
 
 
 def test_postgresql_backend_rejects_blank_scope_before_storage() -> None:

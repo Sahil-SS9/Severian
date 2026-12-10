@@ -41,6 +41,7 @@ from sqlalchemy import (
     String,
     Table,
     create_engine,
+    event,
     func,
     inspect,
     literal,
@@ -64,6 +65,7 @@ from severian.application.purge import (
     scrub_memory,
     scrub_observation,
 )
+from severian.application.retrieval import active_recall
 from severian.domain.errors import ConflictError, NotFoundError
 from severian.domain.models import (
     ERASED,
@@ -151,6 +153,88 @@ Index(
 )
 
 
+def apply_recall_deadline(conn: Connection, clock: Any) -> None:
+    """Give one statement the recall's remaining deadline as PostgreSQL's own timeout (R-9).
+
+    ``SET LOCAL statement_timeout`` is transaction-scoped, so the timeout never outlives the
+    statement's transaction and can never leak to another caller through the connection pool: the
+    server cancels the statement, so nothing keeps running. With no recall clock, or no deadline
+    set, nothing is issued at all — every ordinary call is untouched.
+    """
+    if clock is None or getattr(clock, "deadline_ms", None) is None:
+        return
+    if conn.info.get(_DEADLINE_FLAG):
+        return  # the SET below goes through the same event: do not recurse
+    remaining = clock.remaining_ms()
+    if remaining is None:
+        return
+    conn.info[_DEADLINE_FLAG] = True
+    try:
+        conn.exec_driver_sql(f"SET LOCAL statement_timeout = {max(1, int(remaining))}")
+    finally:
+        conn.info[_DEADLINE_FLAG] = False
+
+
+_DEADLINE_FLAG = "severian_recall_deadline_set"
+
+
+def recall_deadline_hook(
+    conn: Connection,
+    cursor: Any,
+    statement: str,
+    parameters: Any,
+    context: Any,
+    executemany: bool,
+) -> None:
+    """Engine hook: every statement issued while a recall deadline is live carries that deadline."""
+    apply_recall_deadline(conn, active_recall())
+
+
+# Most ids one batched memory read asks for at a time (R-8).
+_GET_MANY_CHUNK = 500
+
+# R-7: the turn→memory index, the same table as SQLite. Additive and derived: every row is (a memory,
+# one of its source turns, that turn's conversation), written in the memory's own transaction and
+# rebuildable by `severian.infrastructure.backfill_memory_sources`.
+_MEMORY_SOURCES_DDL = """
+CREATE TABLE IF NOT EXISTS memory_sources (
+    tenant_id VARCHAR NOT NULL,
+    profile_id VARCHAR NOT NULL,
+    collection_id VARCHAR NOT NULL,
+    agent_id VARCHAR NOT NULL,
+    session_id VARCHAR NOT NULL,
+    memory_id VARCHAR NOT NULL,
+    observation_id VARCHAR NOT NULL,
+    source_session VARCHAR NOT NULL DEFAULT '',
+    PRIMARY KEY (memory_id, observation_id)
+)
+"""
+_MEMORY_SOURCES_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS ix_memory_sources_session ON memory_sources "
+    "(tenant_id, profile_id, collection_id, agent_id, session_id, source_session)",
+    "CREATE INDEX IF NOT EXISTS ix_memory_sources_turn ON memory_sources "
+    "(tenant_id, profile_id, collection_id, agent_id, session_id, observation_id)",
+)
+# R-22's index, folded into this migration as the review ruled.
+_REPLACED_BY_INDEX = (
+    "CREATE INDEX IF NOT EXISTS ix_records_replaced_by ON records ((payload->>'replaced_by_id'))"
+)
+_MEMORY_SOURCES_MARKER_DDL = """
+CREATE TABLE IF NOT EXISTS memory_sources_state (
+    completed_at VARCHAR NOT NULL
+)
+"""
+
+_MEMORY_SOURCES_INSERT = sa_text(
+    """
+INSERT INTO memory_sources
+    (tenant_id, profile_id, collection_id, agent_id, session_id, memory_id, observation_id, source_session)
+VALUES (:tenant_id, :profile_id, :collection_id, :agent_id, :session_id, :memory_id, :observation_id, :source_session)
+ON CONFLICT (memory_id, observation_id) DO UPDATE SET source_session = EXCLUDED.source_session
+"""
+)
+
+
 class PostgreSQLBackend(TaskNoteStore):
     _records = records
 
@@ -163,6 +247,8 @@ class PostgreSQLBackend(TaskNoteStore):
         if self.dsn.startswith("postgresql://") and "+" not in self.dsn.split("://", 1)[0]:
             self.dsn = self.dsn.replace("postgresql://", "postgresql+psycopg://", 1)
         self.engine: Engine = create_engine(self.dsn, pool_pre_ping=True)
+        # R-9: a recall's deadline reaches PostgreSQL as the statement's own timeout.
+        event.listen(self.engine, "before_cursor_execute", recall_deadline_hook)
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -173,6 +259,12 @@ class PostgreSQLBackend(TaskNoteStore):
             connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_records_type ON records (record_type)")
             connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_records_tenant ON records (tenant_id)")
             connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_records_collection ON records (collection_id)")
+            # R-7: the turn→memory index and R-22's expression index, both additive.
+            connection.exec_driver_sql(_MEMORY_SOURCES_DDL)
+            connection.exec_driver_sql(_MEMORY_SOURCES_MARKER_DDL)
+            for statement in _MEMORY_SOURCES_INDEXES:
+                connection.exec_driver_sql(statement)
+            connection.exec_driver_sql(_REPLACED_BY_INDEX)
             connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_records_status ON records (status)")
 
     def verify_schema(self) -> None:
@@ -1073,6 +1165,97 @@ class PostgreSQLBackend(TaskNoteStore):
             stored = Memory.model_validate(existing)
             return stored, self._audit_after_identity_hit(memory.scope, stored.id, audit)
 
+    def _insert_imported_links(
+        self,
+        connection: Connection,
+        incoming: list[dict[str, Any]],
+        existing: dict[str, Any],
+    ) -> None:
+        """Write the turn links for every memory an import added, in the import's transaction (LA-K13).
+
+        The conversation of a turn comes from the imported observation when the snapshot carries it, and
+        from the store's own record otherwise, so a restore into a populated store lands with the same
+        ``source_session`` values a normal write would have given it.
+        """
+
+        def payload_of(item: dict[str, Any]) -> dict[str, Any]:
+            payload = item["payload"]
+            record = payload if isinstance(payload, dict) else json.loads(payload)
+            return record or {}
+
+        def session_of(record: dict[str, Any]) -> str:
+            return str((record.get("source") or {}).get("session_id", "")).strip()
+
+        sessions = {
+            str(item["id"]): session_of(payload_of(item))
+            for item in incoming
+            if item["record_type"] == "observation"
+        }
+        imported = [
+            item for item in incoming if item["record_type"] == "memory" and item["id"] not in existing
+        ]
+        needed = sorted(
+            {
+                str(observation_id)
+                for item in imported
+                for observation_id in payload_of(item).get("source_observation_ids") or []
+            }
+            - set(sessions)
+        )
+        for start in range(0, len(needed), _GET_MANY_CHUNK):
+            chunk = needed[start : start + _GET_MANY_CHUNK]
+            for observation_id, payload in connection.execute(
+                select(records.c.id, records.c.payload).where(
+                    records.c.id.in_(chunk), records.c.record_type == "observation"
+                )
+            ).all():
+                record = payload if isinstance(payload, dict) else json.loads(payload)
+                sessions[str(observation_id)] = session_of(record or {})
+        for item in imported:
+            for observation_id in payload_of(item).get("source_observation_ids") or []:
+                connection.execute(
+                    _MEMORY_SOURCES_INSERT,
+                    {
+                        "tenant_id": item["tenant_id"],
+                        "profile_id": item["profile_id"],
+                        "collection_id": item["collection_id"],
+                        "agent_id": item["agent_id"],
+                        "session_id": item["session_id"],
+                        "memory_id": item["id"],
+                        "observation_id": str(observation_id),
+                        "source_session": sessions.get(str(observation_id), ""),
+                    },
+                )
+
+    def _insert_source_rows(self, connection: Connection, memory: Memory) -> None:
+        """Write this memory's turn→memory links, in the caller's transaction (R-7)."""
+        observation_ids = [str(value) for value in memory.source_observation_ids]
+        if not observation_ids:
+            return
+        sessions: dict[str, str] = {}
+        for start in range(0, len(observation_ids), _GET_MANY_CHUNK):
+            chunk = observation_ids[start : start + _GET_MANY_CHUNK]
+            rows = connection.execute(
+                select(records.c.id, records.c.payload).where(
+                    records.c.id.in_(chunk), records.c.record_type == "observation"
+                )
+            ).all()
+            for observation_id, payload in rows:
+                record = payload if isinstance(payload, dict) else json.loads(payload)
+                source = (record or {}).get("source") or {}
+                sessions[str(observation_id)] = str(source.get("session_id", "")).strip()
+        scope_values = memory.scope.model_dump()
+        for observation_id in observation_ids:
+            connection.execute(
+                _MEMORY_SOURCES_INSERT,
+                {
+                    **{key: str(value) for key, value in scope_values.items()},
+                    "memory_id": memory.id,
+                    "observation_id": observation_id,
+                    "source_session": sessions.get(observation_id, ""),
+                },
+            )
+
     def _insert_memory_row(
         self,
         connection: Connection,
@@ -1089,6 +1272,8 @@ class PostgreSQLBackend(TaskNoteStore):
         connection.execute(
             records.insert().values(**self._record_values("memory", memory, identity_key=identity_key))
         )
+        # R-7: the links land in the same transaction as the memory.
+        self._insert_source_rows(connection, memory)
         if (events := self._event_models("memory", memory)) is not None:
             event, creation_audit = events
             connection.execute(
@@ -1182,6 +1367,8 @@ class PostgreSQLBackend(TaskNoteStore):
                 connection.execute(
                     records.insert().values(**self._record_values("memory", memory, identity_key=identity_key))
                 )
+                # R-7: every write path writes the turn→memory links in its own transaction.
+                self._insert_source_rows(connection, memory)
                 if (events := self._event_models("memory", memory)) is not None:
                     event, audit = events
                     connection.execute(
@@ -1347,6 +1534,8 @@ class PostgreSQLBackend(TaskNoteStore):
                 connection.execute(
                     records.insert().values(**self._record_values("memory", memory, identity_key=identity_key))
                 )
+                # R-7: every write path writes the turn→memory links in its own transaction.
+                self._insert_source_rows(connection, memory)
                 if (events := self._event_models("memory", memory)) is not None:
                     event, audit = events
                     connection.execute(
@@ -1355,6 +1544,24 @@ class PostgreSQLBackend(TaskNoteStore):
                     connection.execute(records.insert().values(**self._record_values("audit", audit)))
                 results.append(memory)
         return results
+
+    def get_memories(self, scope: Scope, memory_ids: Sequence[str]) -> list[Memory]:
+        """Every memory in scope among ``memory_ids``, in one read per chunk (R-8)."""
+        self._require_scope(scope)
+        wanted = sorted({str(value) for value in memory_ids})
+        if not wanted:
+            return []
+        found: list[Memory] = []
+        with self.engine.connect() as connection:
+            for start in range(0, len(wanted), _GET_MANY_CHUNK):
+                chunk = wanted[start : start + _GET_MANY_CHUNK]
+                query = select(records.c.payload).where(
+                    records.c.record_type == "memory",
+                    records.c.id.in_(chunk),
+                    *self._scope_predicates(scope),
+                )
+                found.extend(Memory.model_validate(value) for value in connection.execute(query).scalars())
+        return found
 
     def get_memory(self, scope: Scope, memory_id: str) -> Memory:
         self._require_scope(scope)
@@ -1459,6 +1666,76 @@ class PostgreSQLBackend(TaskNoteStore):
         with self.engine.connect() as connection:
             return [Observation.model_validate(value) for value in connection.execute(query).scalars()]
 
+    def turn_sessions(self, scope: Scope, observation_ids: Sequence[str]) -> dict[str, str]:
+        """Which conversation each of these turns belongs to, from the index (R-7)."""
+        self._require_scope(scope)
+        wanted = sorted({str(value) for value in observation_ids})
+        if not wanted:
+            return {}
+        found: dict[str, str] = {}
+        with self.engine.connect() as connection:
+            for start in range(0, len(wanted), _GET_MANY_CHUNK):
+                chunk = wanted[start : start + _GET_MANY_CHUNK]
+                rows = connection.execute(
+                    sa_text(
+                        "SELECT observation_id, source_session FROM memory_sources "
+                        "WHERE tenant_id = :tenant_id AND profile_id = :profile_id "
+                        "AND collection_id = :collection_id AND agent_id = :agent_id "
+                        "AND session_id = :session_id AND observation_id = ANY(:chunk)"
+                    ),
+                    {**scope.model_dump(), "chunk": chunk},
+                ).all()
+                for observation_id, source_session in rows:
+                    found[str(observation_id)] = str(source_session)
+        return found
+
+    def session_turns(self, scope: Scope, session_ids: Sequence[str]) -> list[tuple[str, str]]:
+        """The turns of these conversations, in conversation order, from the index (R-7)."""
+        self._require_scope(scope)
+        wanted = sorted({str(value) for value in session_ids})
+        if not wanted:
+            return []
+        with self.engine.connect() as connection:
+            rows = connection.execute(
+                sa_text(
+                    "SELECT DISTINCT ms.observation_id, ms.source_session, "
+                    "COALESCE((r.payload->'source'->>'turn')::int, 0) AS turn, "
+                    "COALESCE(r.payload->>'created_at', '') AS created_at "
+                    "FROM memory_sources ms JOIN records r ON r.id = ms.observation_id "
+                    "WHERE ms.tenant_id = :tenant_id AND ms.profile_id = :profile_id "
+                    "AND ms.collection_id = :collection_id AND ms.agent_id = :agent_id "
+                    "AND ms.session_id = :session_id AND ms.source_session = ANY(:sessions) "
+                    "ORDER BY turn, created_at, ms.observation_id"
+                ),
+                {**scope.model_dump(), "sessions": wanted},
+            ).all()
+        return [(str(row[0]), str(row[1])) for row in rows]
+
+    def memories_for_turns(self, scope: Scope, observation_ids: Sequence[str]) -> list[Memory]:
+        """ACTIVE memories derived from any of these turns, from the index (R-7)."""
+        self._require_scope(scope)
+        wanted = sorted({str(value) for value in observation_ids})
+        if not wanted:
+            return []
+        found: list[Memory] = []
+        with self.engine.connect() as connection:
+            for start in range(0, len(wanted), _GET_MANY_CHUNK):
+                chunk = wanted[start : start + _GET_MANY_CHUNK]
+                rows = connection.execute(
+                    sa_text(
+                        "SELECT DISTINCT r.payload FROM memory_sources ms JOIN records r ON r.id = ms.memory_id "
+                        "WHERE ms.tenant_id = :tenant_id AND ms.profile_id = :profile_id "
+                        "AND ms.collection_id = :collection_id AND ms.agent_id = :agent_id "
+                        "AND ms.session_id = :session_id AND ms.observation_id = ANY(:chunk) "
+                        "AND r.record_type = 'memory' "
+                        "AND r.payload->>'superseded_by_id' IS NULL "
+                        "ORDER BY r.payload"
+                    ),
+                    {**scope.model_dump(), "chunk": chunk},
+                ).all()
+                found.extend(Memory.model_validate(payload) for (payload,) in rows)
+        return found
+
     def list_memories_for_observations(self, scope: Scope, observation_ids: list[str]) -> list[Memory]:
         """ACTIVE memories in scope derived from any of ``observation_ids`` (neighbour lookup)."""
         self._require_scope(scope)
@@ -1479,6 +1756,30 @@ class PostgreSQLBackend(TaskNoteStore):
                 select(source.c.value).where(source.c.value.in_(wanted)).exists(),
             )
             .order_by(records.c.id)
+        )
+        with self.engine.connect() as connection:
+            return [Memory.model_validate(value) for value in connection.execute(query).scalars()]
+
+    def list_memories_replaced_by(self, scope: Scope, replacement_ids: Sequence[str]) -> list[Memory]:
+        """ACTIVE memories in scope whose ``replaced_by_id`` is one of ``replacement_ids`` (R-22).
+
+        The bounded read a history-view search needs: only the rows that name one of the hits as their
+        replacement, instead of every memory in the scope. A superseded row is excluded exactly as
+        ``list_memories`` excludes it.
+        """
+        self._require_scope(scope)
+        wanted = sorted({str(value) for value in replacement_ids})
+        if not wanted:
+            return []
+        query = (
+            select(records.c.payload)
+            .where(
+                records.c.record_type == "memory",
+                *self._scope_predicates(scope),
+                records.c.payload["superseded_by_id"].astext.is_(None),
+                records.c.payload["replaced_by_id"].astext.in_(wanted),
+            )
+            .order_by(records.c.payload["created_at"].astext, records.c.id)
         )
         with self.engine.connect() as connection:
             return [Memory.model_validate(value) for value in connection.execute(query).scalars()]
@@ -1546,6 +1847,58 @@ class PostgreSQLBackend(TaskNoteStore):
                 raise ValueError("active memory has an invalid persisted scope")
             scopes.append(Scope(**values))
         return scopes
+
+    def backfill_memory_sources(self, *, apply: bool = False) -> dict[str, int]:
+        """Create the missing turn→memory links for memories written before the table existed (R-7)."""
+        with self.engine.connect() as connection:
+            memories = [
+                Memory.model_validate(payload)
+                for payload in connection.execute(
+                    select(records.c.payload).where(
+                        records.c.record_type == "memory",
+                        records.c.payload["superseded_by_id"].astext.is_(None),
+                    )
+                ).scalars()
+            ]
+            known = {
+                (str(memory_id), str(observation_id))
+                for memory_id, observation_id in connection.execute(
+                    sa_text("SELECT memory_id, observation_id FROM memory_sources")
+                ).all()
+            }
+        wanted = {
+            (memory.id, str(observation_id)): memory
+            for memory in memories
+            for observation_id in memory.source_observation_ids
+        }
+        missing = {pair: memory for pair, memory in wanted.items() if pair not in known}
+        if not apply:
+            return {"memories": len(memories), "links": len(wanted), "missing": len(missing), "written": 0}
+        written = 0
+        with self.engine.begin() as connection:
+            for memory in {memory.id: memory for memory in missing.values()}.values():
+                self._insert_source_rows(connection, memory)
+                written += 1
+            # The completeness marker, in the same transaction as the last chunk (R-7).
+            connection.execute(sa_text("DELETE FROM memory_sources_state"))
+            connection.execute(
+                sa_text("INSERT INTO memory_sources_state (completed_at) VALUES (:at)"),
+                {"at": datetime.now(UTC).isoformat()},
+            )
+        return {"memories": len(memories), "links": len(wanted), "missing": len(missing), "written": written}
+
+    def clear_memory_sources(self) -> int:
+        """Delete every turn→memory link: the documented way back to the pre-R-7 state (R-7)."""
+        with self.engine.begin() as connection:
+            deleted = connection.execute(sa_text("DELETE FROM memory_sources")).rowcount
+            connection.execute(sa_text("DELETE FROM memory_sources_state"))
+        return int(deleted or 0)
+
+    def memory_sources_complete(self) -> bool:
+        """True when a successful backfill has certified the index complete (R-7)."""
+        with self.engine.connect() as connection:
+            count = connection.execute(sa_text("SELECT COUNT(*) FROM memory_sources_state")).scalar()
+        return bool(count is not None and int(count) > 0)
 
     def list_memories_history(self, scope: Scope) -> list[Memory]:
         """List ALL memories in scope, including superseded revisions."""
@@ -2253,6 +2606,9 @@ class PostgreSQLBackend(TaskNoteStore):
             if result.rowcount != 1:
                 raise ConflictError("memory revision conflict")
             connection.execute(records.insert().values(**self._record_values("memory", revision)))
+            # LA-K13: a revision is a new active memory, so it needs its own turn links or a certified
+            # index would hide it from the fill.
+            self._insert_source_rows(connection, revision)
             self._insert_events_in_transaction(connection, "memory", revision, operation="revise")
         return revision
 
@@ -3056,6 +3412,10 @@ class PostgreSQLBackend(TaskNoteStore):
                 for item in incoming:
                     if item["id"] not in existing:
                         connection.execute(records.insert().values(**item))
+                # LA-K13: an import writes memory records directly, so it writes their turn links in the
+                # same transaction. Without this a restore into a store whose index is already certified
+                # leaves the imported memories invisible to the fill.
+                self._insert_imported_links(connection, incoming, existing)
         except IntegrityError as exc:
             raise ConflictError("import conflict during concurrent write") from exc
 

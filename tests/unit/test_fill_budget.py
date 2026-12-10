@@ -71,6 +71,10 @@ class StubRepository:
         wanted = set(observation_ids)
         return [item for item in self.memories.values() if wanted & set(item.source_observation_ids)]
 
+    def memory_sources_complete(self) -> bool:
+        # This stub has no turn index, so the fill's indexed read is never certified: the old read answers.
+        return False
+
 
 def bundle() -> tuple[StubRepository, RetrievalResult]:
     turns = [observation(turn) for turn in range(1, 7)]

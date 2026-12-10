@@ -59,6 +59,130 @@ variables; see the Configuration table in the [README](README.md).
   runs a bare `pytest -q -ra`, so it skipped them too). They are added, and a gate test,
   `tests/gates/test_testpaths_cover_tree.py`, now fails and names the location whenever a test module sits outside the
   list.
+- **One recall reports milliseconds per stage, and a recall can be given a deadline
+  (`SEVERIAN_RECALL_DEADLINE_MS`).** A prefetch now times its own stages — embed, words, vectors, rerank,
+  neighbours, assemble — as numbers only (no memory text and no query text enters the record), keeps the last
+  record on `SeverianMemoryProvider.last_recall_timings`, and logs it at debug level. With
+  `SEVERIAN_RECALL_DEADLINE_MS` set, a recall that outruns its limit stops the running search statement and
+  returns what it has, naming the stalled stage in the record and logging the reason at info level. SQLite aborts
+  the statement in this process through a progress handler installed for that one statement and removed
+  afterwards, so nothing keeps running and no handler outlives it; PostgreSQL gives the statement its remaining
+  budget as `statement_timeout` through `SET LOCAL`, which is transaction-scoped and so can never leak to another
+  caller through the pool. Unset means no limit and exactly today's behaviour: no handler, no timeout, and
+  identical results on all four frozen query sets (q20 20/20, shape6 6/6, real20 20/20, boot6 6/6).
+- **`SEVERIAN_FTS_DISTINCT_TERMS` sends each query word once.** A long message repeats words: the
+  7,823-character turn in the sample is 1,084 search terms built from 232 distinct words, and every repeat
+  costs the ranking pass. With the switch on, a repeated word becomes one term. It changes ranking (a
+  repeated word currently weights that term by repetition), so it is off by default and off is exactly
+  today's term list, word for word. Measured on 100 real turns over 1,000 characters from the private
+  store copy: see `docs/` evidence for the numbers (top-10 overlap, share of prefetch texts changed,
+  words-stage seconds).
+- **A question about the past no longer reads the whole scope.** When a search switches to the history
+  view it needs the memories that a hit replaced, and it listed every memory in the scope to find the few
+  that named one of the hits: about 81,000 records decoded per affected recall on the default profile, 3 to
+  5 seconds, whatever the message's length. It now asks the repository for the rows that name one of the
+  hits as their replacement (`list_memories_replaced_by`, in the port, SQLite, PostgreSQL and the contract
+  fake together). The output is identical: the same predecessors, the same labels, the same earlier
+  content beside the memory that replaced it.
+- **A recall deadline can no longer reach another caller's statement.** The progress handler that
+  stops an over-budget search belongs to the SQLite connection, and the index connections are shared by
+  every thread in the process: with a deadline set, two overlapping callers — a prefetch the host has
+  given up on and the next turn's prefetch or a tool search — installed, cleared and fired each other's
+  handler, aborted statements nobody had bounded, and could wedge both threads inside sqlite3. A bounded
+  statement now runs on a connection of its own, opened for it and closed after it. With no deadline
+  nothing changes: the shared connection is used and no handler is ever installed.
+- **A recall whose statement the server cancelled returns what it has instead of raising.** On
+  PostgreSQL the deadline is enforced with `statement_timeout`, so the statement comes back cancelled and
+  the driver raises; the recall handed that error to the caller. It is the recall stopping, not a fault:
+  the stop is now recorded on the clock with the stage and the reason, and the recall returns what it has.
+  Only a caller that drives the engine itself still sees the driver's error.
+- **A recall that ends on its deadline now says so.** When the deadline passed between stages rather
+  than inside one, the recall returned nothing and the record said `stopped: false`, so nothing was
+  logged above debug level. Each of the three early returns now records the stage it ended after and a
+  reason, like the ones the stage guards already wrote.
+- **`SEVERIAN_RECALL_DEADLINE_MS=0` means no limit, not an empty recall.** Zero and negative values
+  were read as a deadline already spent, so every recall returned nothing. They are now treated like a
+  malformed value: no limit, today's behaviour.
+- **What the recall deadline does not bound (LA-K5, no code):** it bounds the search statements, not
+  the whole recall. The sidecar calls (embedding, rerank) and the in-memory scoring run outside it, and
+  the SQLite handler fires between virtual-machine steps, so one long step can overrun the limit by its
+  own duration. What it does guarantee: the statement is stopped, nothing keeps running, and the recall
+  returns what it has with the reason recorded.
+- **A recall no longer builds excerpts it never reads.** `FTSHit.snippet` is built in `fts.py` and read
+  by nothing in the product, and on a long message building it is most of the words stage: SQLite
+  evaluates `snippet()` for every row the cursor visits. `FTS5Index.search` gains `excerpts` — default
+  true, today's behaviour, so a direct caller still gets the excerpt — and the retrieval pipeline, which
+  reads ids and scores only, asks for none. Ids, scores, order and the assembled prefetch text are
+  unchanged on all four frozen query sets.
+- **One recall embeds the query once and reads the store once for its candidates.** A prefetch embedded
+  the question twice (once for the session scope, once for the bootstrap scope), and the ranking loop
+  read every candidate with its own statement — about a hundred statements per recall. The query vector
+  is now encoded once per recall, the candidates are read in one statement (`get_memories` on the port,
+  SQLite, PostgreSQL and the contract fake together), the block is assembled from one read of its hits
+  rather than one per hit, and a profile with no bootstrap rows — the default — no longer pays two full
+  searches to find nothing: one count answers it. Measured on a copy of the live store with the live
+  switch set: 11 to 13 statements per recall, from about 100.
+- **The one-embedding fix now covers PostgreSQL too.** `LocalVectorIndex` took its query vector from the
+  per-recall cache, so a recall embedded the question once; `PGVectorIndex` still called the encoder
+  directly, so a PostgreSQL recall with a non-empty bootstrap scope embedded it twice. Both indexes use
+  the cache now, and a PostgreSQL regression test asserts one encode with both scopes still assembled.
+- **The vector stage stops re-reading every stored vector on every search** (`SEVERIAN_VECTOR_CACHE`).
+  Each scope's float32 scoring matrix is kept in the process and checked against a cheap stamp on every
+  search — this index's own write counter plus `PRAGMA data_version`, which moves when another connection
+  commits — so a write by the worker is seen as promptly as one by the gateway. The largest row norm the
+  error bound needs is computed once with the matrix instead of on every search. Scoring, tie-breaking
+  and the exact-score pass are untouched; `SEVERIAN_VECTOR_CACHE=0` restores the old read-every-time
+  behaviour, and the cached and uncached results are asserted equal. On q20 the vector stage falls from
+  9.81 s to 1.81 s (0.185 of base). Cost: with the main scope loaded (97,730 rows, 384 dimensions) the
+  process grows by about 254 MB, 117 MB of it the matrix itself, and nothing on a repeat search; the
+  budget is `SEVERIAN_VECTOR_CACHE_MAX_MB` (default 512).
+- **A write in flight can no longer hide behind the vector cache.** `upsert` moved the cache's write
+  counter before it encoded and wrote, so a search that ran in that window — milliseconds to seconds,
+  because the encode is a sidecar call — stamped its matrix with the new counter while reading the rows
+  from before the write. After the commit the stamp still matched, so every later search served a matrix
+  missing that memory. The counter now moves after the write is visible, and on failure too, and the stamp
+  is read again after the fetch so a matrix is only cached when nothing wrote while it was being read.
+- **The vector cache holds a few scopes, not one.** A recall asks the session scope and then the
+  bootstrap scope, so with a single entry every search on a profile that has bootstrap rows evicted the
+  other scope's matrix and the cache did nothing. The cache is now an ordered map of scopes inside the
+  same byte budget, least recently used evicted first, so the two scopes a recall needs stay put.
+- **A failed bulk upsert rolls back again.** The previous fix kept the write counter's move in a
+  `finally` but lost the `except: rollback; raise` beside it, so a batch that failed part-way left its
+  rows in an open transaction on the shared connection and the next write committed them — two rows where
+  v0.6.7 leaves one. The rollback is back, the counter still moves on failure, and the cache's scope map
+  is now guarded by a lock because every searching thread reads, promotes and evicts in it.
+- **The neighbour fill gets an index instead of two scans.** Rebuilding the turns around a shown item
+  meant reading every observation's payload to find its conversation and every memory's payload to find
+  its source turns. A derived `memory_sources` table now holds one row per (memory, source turn) with
+  that turn's conversation, written in the memory's own transaction, with two indexes on it; R-22's
+  `replaced_by_id` expression index is created in the same migration. The table is additive: nothing
+  reads it until the fill is switched over, and `python -m
+  severian.infrastructure.backfill_memory_sources` builds it for memories that predate it — a dry run by
+  default, `--apply` to write, `--rollback` to remove every row, idempotent on repeat.
+- **Every memory write path now writes its turn links.** The derivation paths (`add_memories_batch` and
+  `publish_derivation`) create memories without going through `add_memory`, so the links for derived
+  memories were missing until a test that fills context from a conversation caught it. The links land in
+  the same transaction as the memory on every path.
+- **The fill reads memories through the turn index, keeping its window exactly.** The window, its
+  ordering and the turns it selects are the existing ones: the index answers only "which memories belong
+  to these exact turns", which is where the second scan was. It is used only once a backfill has
+  certified itself complete — the marker is written in the last backfill transaction and cleared by
+  `--rollback` — and the old read answers whenever the marker is absent or the index comes back empty, so
+  a partial, rolled-back or empty index can never change what the fill appends. On q20 the neighbour
+  stage falls from 7.03 s to 1.88 s (0.27 of base, 9.8% of the base pass against a 10% bar) and the
+  assembled block gets cheaper with it (9.40 s to 4.24 s).
+- **Imports and revisions write their turn links.** `import_json` inserted memory records directly and
+  never wrote `memory_sources`, and a revision is a new active memory that wrote none either — with the
+  completeness marker already set, the fill's indexed read returned a non-empty partial result and so
+  never fell back, leaving the imported (or revised) memory invisible to it. `severian import` is the
+  restore path, so a restore would have silently thinned the fill. Both now write their links in their own
+  transactions, on both backends, with the conversation taken from the imported observation or the store.
+- **The backfill command refuses to guess the store, and its dry run writes nothing.** With
+  `SEVERIAN_STORAGE` unset it opened `~/.hermes/severian`, created the folder if it was missing, and ran
+  the schema DDL before it knew this was a dry run. It now requires an explicitly named store
+  (`SEVERIAN_STORAGE` or `SEVERIAN_DSN`) and exits with a clear refusal otherwise; a dry run opens the
+  store read-only, creates nothing, and reports when the index tables are absent rather than creating
+  them. Only `--apply` and `--rollback` open it for writing.
 
 ## [0.6.7] - 2026-12-06
 
