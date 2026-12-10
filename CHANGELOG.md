@@ -98,6 +98,14 @@ variables; see the Configuration table in the [README](README.md).
   rows in an open transaction on the shared connection and the next write committed them — two rows where
   v0.6.7 leaves one. The rollback is back, the counter still moves on failure, and the cache's scope map
   is now guarded by a lock because every searching thread reads, promotes and evicts in it.
+- **The neighbour fill gets an index instead of two scans.** Rebuilding the turns around a shown item
+  meant reading every observation's payload to find its conversation and every memory's payload to find
+  its source turns. A derived `memory_sources` table now holds one row per (memory, source turn) with
+  that turn's conversation, written in the memory's own transaction, with two indexes on it; R-22's
+  `replaced_by_id` expression index is created in the same migration. The table is additive: nothing
+  reads it until the fill is switched over, and `python -m
+  severian.infrastructure.backfill_memory_sources` builds it for memories that predate it — a dry run by
+  default, `--apply` to write, `--rollback` to remove every row, idempotent on repeat.
 
 ## [0.6.7] - 2026-12-06
 

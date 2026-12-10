@@ -254,6 +254,30 @@ class ScopedCanonicalPort(Protocol):
         """Active memories in scope derived from any of the given observations."""
         ...
 
+    def turn_sessions(self, scope: Scope, observation_ids: Sequence[str]) -> dict[str, str]:
+        """``observation_id -> conversation`` for these turns, from the turn index (R-7).
+
+        The index is written with every memory, so the neighbour fill can learn a hit's conversation
+        without reading every observation's payload.
+        """
+        ...
+
+    def session_turns(self, scope: Scope, session_ids: Sequence[str]) -> list[str]:
+        """The turns of these conversations, in conversation order, from the turn index (R-7)."""
+        ...
+
+    def memories_for_turns(self, scope: Scope, observation_ids: Sequence[str]) -> list[Memory]:
+        """ACTIVE memories derived from any of these turns, from the turn index (R-7)."""
+        ...
+
+    def backfill_memory_sources(self, *, apply: bool = False) -> dict[str, int]:
+        """Create the missing turn→memory links; a dry run (``apply=False``) writes nothing (R-7)."""
+        ...
+
+    def clear_memory_sources(self) -> int:
+        """Delete every turn→memory link: the way back to the pre-R-7 state (R-7)."""
+        ...
+
     def list_memories_replaced_by(self, scope: Scope, replacement_ids: Sequence[str]) -> list[Memory]:
         """ACTIVE memories in scope whose ``replaced_by_id`` is one of ``replacement_ids``.
 

@@ -223,6 +223,47 @@ class _FakeRepository:
         wanted = {str(value) for value in memory_ids}
         return [memory for memory in self.list_memories_history(scope) if memory.id in wanted]
 
+    def turn_sessions(self, scope: Scope, observation_ids: Sequence[str]) -> dict[str, str]:
+        wanted = {str(value) for value in observation_ids}
+        return {
+            observation.id: str((observation.source or {}).get("session_id", "")).strip()
+            for observation in self.list_observations(scope)
+            if observation.id in wanted
+        }
+
+    def session_turns(self, scope: Scope, session_ids: Sequence[str]) -> list[str]:
+        wanted = {str(value) for value in session_ids}
+        turns = [
+            observation
+            for observation in self.list_observations(scope)
+            if str((observation.source or {}).get("session_id", "")).strip() in wanted
+            and self._turns_are_indexed(scope, observation.id)
+        ]
+        turns.sort(key=lambda observation: (
+            int(str(observation.source.get("turn", "0"))) if str(observation.source.get("turn", "")).isdigit() else 0,
+            observation.created_at.timestamp(),
+            observation.id,
+        ))
+        return [observation.id for observation in turns]
+
+    def memories_for_turns(self, scope: Scope, observation_ids: Sequence[str]) -> list[Memory]:
+        wanted = {str(value) for value in observation_ids}
+        return [
+            memory
+            for memory in self.list_memories(scope)
+            if wanted.intersection(memory.source_observation_ids)
+        ]
+
+    def _turns_are_indexed(self, scope: Scope, observation_id: str) -> bool:
+        return any(observation_id in memory.source_observation_ids for memory in self.list_memories(scope))
+
+    def backfill_memory_sources(self, *, apply: bool = False) -> dict[str, int]:
+        # The fake builds its links on write and keeps no separate table: nothing to backfill.
+        return {"memories": 0, "links": 0, "missing": 0, "written": 0}
+
+    def clear_memory_sources(self) -> int:
+        return 0
+
     def list_memories_replaced_by(self, scope: Scope, replacement_ids: Sequence[str]) -> list[Memory]:
         wanted = {str(value) for value in replacement_ids}
         return [m for m in self.list_memories(scope) if m.replaced_by_id in wanted]
