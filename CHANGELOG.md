@@ -55,6 +55,12 @@ variables; see the Configuration table in the [README](README.md).
   the SQLite handler fires between virtual-machine steps, so one long step can overrun the limit by its
   own duration. What it does guarantee: the statement is stopped, nothing keeps running, and the recall
   returns what it has with the reason recorded.
+- **A recall no longer builds excerpts it never reads.** `FTSHit.snippet` is built in `fts.py` and read
+  by nothing in the product, and on a long message building it is most of the words stage: SQLite
+  evaluates `snippet()` for every row the cursor visits. `FTS5Index.search` gains `excerpts` — default
+  true, today's behaviour, so a direct caller still gets the excerpt — and the retrieval pipeline, which
+  reads ids and scores only, asks for none. Ids, scores, order and the assembled prefetch text are
+  unchanged on all four frozen query sets.
 
 ## [0.6.7] - 2026-12-06
 

@@ -361,7 +361,8 @@ class RetrievalService:
         if not self.lexical.is_searchable(query):
             return []
         clock = active_recall()
-        lexical_hits = self.lexical.search(scope, query, limit=max(limit, 50))
+        # R-21a: the pipeline reads ids and scores only, so it does not pay for the excerpt.
+        lexical_hits = self.lexical.search(scope, query, limit=max(limit, 50), excerpts=False)
         if clock is not None and clock.expired():
             # The deadline passed during the words stage: the statement was stopped (or finished just
             # after the limit), nothing is ranked yet, so the recall returns what it has (R-9) and says
@@ -531,7 +532,7 @@ class RetrievalService:
                 if name.casefold() in searched:
                     continue
                 searched.add(name.casefold())
-                for hit in self.lexical.search(scope, name, limit=10):
+                for hit in self.lexical.search(scope, name, limit=10, excerpts=False):
                     if hit.memory_id in present:
                         continue
                     memory = self.repository.get_memory(scope, hit.memory_id)

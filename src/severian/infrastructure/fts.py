@@ -274,34 +274,39 @@ class FTS5Index:
     def is_searchable(cls, query: str) -> bool:
         return bool(cls._match_query(query))
 
-    def search(self, scope: Scope, query: str, *, limit: int = 20) -> list[FTSHit]:
+    def search(self, scope: Scope, query: str, *, limit: int = 20, excerpts: bool = True) -> list[FTSHit]:
         with recall_stage("words"):
-            return self._search_within_deadline(scope, query, limit=limit)
+            return self._search_within_deadline(scope, query, limit=limit, excerpts=excerpts)
 
-    def _search_within_deadline(self, scope: Scope, query: str, *, limit: int) -> list[FTSHit]:
+    def _search_within_deadline(self, scope: Scope, query: str, *, limit: int, excerpts: bool) -> list[FTSHit]:
         """The lexical search, with the running statement stopped when the recall deadline passes."""
         match = self._match_query(query)
         if not match:
             return []
         clock = active_recall()
-        rows = self._search_table("memory_fts", match, scope, limit, clock)
+        rows = self._search_table("memory_fts", match, scope, limit, clock, excerpts)
         if message_units_enabled():
             # Switch on: units compete for the same slots, merged on the same key the SQL orders by.
-            units = self._search_table(_UNIT_TABLE, match, scope, limit, clock)
+            units = self._search_table(_UNIT_TABLE, match, scope, limit, clock, excerpts)
             rows = sorted([*rows, *units], key=lambda row: (row[1], row[3], row[0]))[:limit]
         # Switch off (0.6.4): only memory_fts, whose rows and BM25 statistics hold no unit, so the
         # result is byte-identical to the same store before any unit was added.
         return [FTSHit(memory_id=row[0], score=float(-row[1]), snippet=row[2]) for row in rows]
 
     def _search_table(
-        self, table: str, match: str, scope: Scope, limit: int, clock: Any = None
+        self, table: str, match: str, scope: Scope, limit: int, clock: Any = None, excerpts: bool = True
     ) -> list[tuple[str, float, str, str]]:
+        # R-21a: the excerpt is built by SQLite for every row the cursor visits, and on a long message it
+        # is most of the stage. Nothing in the product reads FTSHit.snippet, so the recall asks for none
+        # and the statement returns an empty excerpt instead of running snippet() at all. Ids, scores and
+        # order are untouched: the sort key is the same and the column is only a projection.
+        excerpt_column = f"snippet({table}, 6, '[', ']', '...', 16)" if excerpts else "''"
         with deadline_connection(self.connection, self.path, clock) as connection:
             deadline = StatementDeadline(connection, clock)
             try:
                 rows = connection.execute(
                     f"""SELECT memory_id, bm25({table}) AS rank,
-                              snippet({table}, 6, '[', ']', '...', 16), content
+                              {excerpt_column}, content
                        FROM {table}
                        WHERE {table} MATCH ?
                          AND {_SCOPE_WHERE}
