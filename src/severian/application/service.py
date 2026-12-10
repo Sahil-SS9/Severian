@@ -672,7 +672,8 @@ class MemoryService:
         clock = active_recall()
         if clock is not None and clock.expired():
             # The deadline passed: return what the recall has rather than spending the caller's time
-            # on the closure read, the truth view and the rest (R-9).
+            # on the closure read, the truth view and the rest (R-9). Say so in the record (LA-K3).
+            clock.stop("rerank", f"recall deadline of {clock.deadline_ms} ms passed after the rerank stage")
             return []
         if self._drop_empty and query.strip() not in {"", "*"}:
             # Fix (c): results that carry nothing give their place to the next one (kept last, never deleted).

@@ -393,3 +393,43 @@ def test_postgres_returns_what_it_has_instead_of_raising() -> None:
             assert record["stopped_stage"], "the stop must name the stage"
     finally:
         index.reset()
+
+
+class _UnusedRepository:
+    """A repository that must not be reached: the recall ends before it is asked anything."""
+
+    def get_memory(self, scope, memory_id):  # noqa: ANN001, ANN202
+        raise AssertionError("the repository must not be read once the recall has stopped")
+
+    def get_observation(self, scope, observation_id):  # noqa: ANN001, ANN202
+        raise AssertionError("the repository must not be read once the recall has stopped")
+
+
+class _SleepyLexical:
+    """A lexical index that overruns the deadline without touching the clock itself."""
+
+    @classmethod
+    def is_searchable(cls, query: str) -> bool:
+        return True
+
+    def search(self, scope, query, *, limit=20, **kwargs):  # noqa: ANN001, ANN202, ANN003
+        time.sleep(0.04)
+        return []
+
+
+class _EmptyVector:
+    def search(self, scope, query, *, limit=20):  # noqa: ANN001, ANN202
+        return []
+
+
+def test_a_recall_that_ends_between_stages_records_the_stop() -> None:
+    """LA-K3: when the deadline passes between stages, the record must say so and say where."""
+    service = RetrievalService(_UnusedRepository(), _SleepyLexical(), _EmptyVector())
+    clock = RecallClock(deadline_ms=25)
+    with recall_clock(clock):
+        hits = service.search(SCOPE, "alpha beta", limit=5)
+    assert hits == []
+    record = clock.record()
+    assert record["stopped"] is True, "a recall that returns nothing on the deadline must say why"
+    assert record["stopped_stage"] == "words"
+    assert record["reason"], "the stop must carry a reason"

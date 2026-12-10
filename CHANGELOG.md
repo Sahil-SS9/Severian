@@ -43,6 +43,10 @@ variables; see the Configuration table in the [README](README.md).
   the driver raises; the recall handed that error to the caller. It is the recall stopping, not a fault:
   the stop is now recorded on the clock with the stage and the reason, and the recall returns what it has.
   Only a caller that drives the engine itself still sees the driver's error.
+- **A recall that ends on its deadline now says so.** When the deadline passed between stages rather
+  than inside one, the recall returned nothing and the record said `stopped: false`, so nothing was
+  logged above debug level. Each of the three early returns now records the stage it ended after and a
+  reason, like the ones the stage guards already wrote.
 
 ## [0.6.7] - 2026-12-06
 

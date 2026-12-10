@@ -360,10 +360,13 @@ class RetrievalService:
         lexical_hits = self.lexical.search(scope, query, limit=max(limit, 50))
         if clock is not None and clock.expired():
             # The deadline passed during the words stage: the statement was stopped (or finished just
-            # after the limit) and nothing is ranked yet, so the recall returns what it has (R-9).
+            # after the limit), nothing is ranked yet, so the recall returns what it has (R-9) and says
+            # so in the record (LA-K3).
+            clock.stop("words", f"recall deadline of {clock.deadline_ms} ms passed before anything was ranked")
             return []
         vector_hits = self.vector.search(scope, query, limit=max(limit, 50))
         if clock is not None and clock.expired():
+            clock.stop("vectors", f"recall deadline of {clock.deadline_ms} ms passed after the vectors stage")
             return []
         lexical_by_id = {hit.memory_id: hit for hit in lexical_hits}
         # Step 4 cue channel: memories whose "when needed" cues match the question. Off at weight 0.
