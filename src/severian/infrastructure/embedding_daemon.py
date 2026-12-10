@@ -16,16 +16,34 @@ import signal
 import socket
 import stat
 import threading
+from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
+from datetime import UTC, datetime
+from importlib import metadata
 from pathlib import Path
 from typing import Any
 
 from severian.application.rerank import _positive_int, load_reranker, rerank_max_tokens, rerank_model
 from severian.infrastructure.qwen_embedding import QWEN_DIMENSION, QwenEmbedding
 from severian.infrastructure.remote_qwen_embedding import RERANK_REQUEST_BYTES
-from severian.infrastructure.sidecar_guard import MAX_TOKENS_ENV, GpuGuard, guard_from_env
+from severian.infrastructure.sidecar_guard import (
+    MAX_TOKENS_ENV,
+    GpuGuard,
+    RequestCounts,
+    guard_from_env,
+    torch_cuda_hooks,
+    valid_caller_label,
+)
 
 MAX_RERANK_TEXTS = 100
+
+
+def _build_version() -> str:
+    """The installed package version; ``unknown`` when severian runs from a source tree that is not installed."""
+    try:
+        return metadata.version("severian")
+    except metadata.PackageNotFoundError:
+        return "unknown"
 
 
 class _StoppedDuringPreload(RuntimeError):
@@ -46,6 +64,8 @@ class EmbeddingSocketDaemon:
         embedding: Any | None = None,
         reranker: Any | None = None,
         guard: GpuGuard | None = None,
+        reranker_name: str | None = None,
+        memory_mib: Callable[[], float | None] | None = None,
     ) -> None:
         path = Path(socket_path)
         if not path.is_absolute():
@@ -56,6 +76,11 @@ class EmbeddingSocketDaemon:
         # R-1: with a guard, model calls run one at a time and cached GPU memory is released over the ceiling.
         # Without one (the default) calls run in parallel exactly as before.
         self._guard = guard
+        # R-2: what ``describe`` reports. The GPU reading is a callable so a CPU sidecar never imports torch.
+        self._reranker_name = reranker_name
+        self._memory_mib = memory_mib
+        self._counts = RequestCounts()
+        self._started_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         self._server: socket.socket | None = None
         self._socket_inode: int | None = None
         self._connection_slots = threading.BoundedSemaphore(self.MAX_CONCURRENT_CONNECTIONS)
@@ -178,8 +203,18 @@ class EmbeddingSocketDaemon:
         if operation == "health" and set(request) == {"op"}:
             self._send(connection, {"ok": True, "status": "ready"})
             return
+        if operation == "describe" and set(request) == {"op"}:
+            self._send(connection, {"ok": True, **self.describe()})
+            return
+        # R-2: encode, encode_query and rerank may carry a "caller" label, counted in ``describe``. A request
+        # without one (every request an older client sends) is accepted exactly as before.
+        labelled = "caller" in request
+        caller = request.pop("caller", None)
+        if labelled and not valid_caller_label(caller):
+            self._send(connection, {"ok": False, "error": "invalid request"})
+            return
         if operation == "rerank":
-            self._rerank(connection, request)
+            self._rerank(connection, request, caller)
             return
         text = request.get("text")
         if operation not in {"encode", "encode_query"} or not isinstance(text, str) or set(request) != {"op", "text"}:
@@ -190,16 +225,42 @@ class EmbeddingSocketDaemon:
             with self._model_call():
                 vector = self.embedding.encode(text) if operation == "encode" else self.embedding.encode_query(text)
             values = self._validated_vector(vector)
+            self._counts.record(caller, operation)
             self._send(connection, {"ok": True, "vector": values})
         except Exception:
             # Do not leak model errors or supplied text over a shared boundary.
             self._send(connection, {"ok": False, "error": "embedding unavailable"})
 
+    def describe(self) -> dict[str, object]:
+        """What this sidecar is: model, build, device, memory, and who has been calling. Counts and names only."""
+        gpu_mib: float | None = None
+        if self._memory_mib is not None:
+            try:
+                reading = self._memory_mib()
+                gpu_mib = None if reading is None else round(float(reading), 1)
+            except Exception:  # noqa: BLE001 - a failing reading is "unknown", never an error for the caller
+                gpu_mib = None
+        return {
+            "model": getattr(self.embedding, "model_name", None),
+            "revision": getattr(self.embedding, "revision", None),
+            "dimension": getattr(self.embedding, "dimension", None),
+            "device": getattr(self.embedding, "device", None),
+            "max_tokens": getattr(self.embedding, "max_tokens", None),
+            "reranker": (self._reranker_name or "unnamed") if self.reranker is not None else None,
+            "build": _build_version(),
+            "source": str(Path(__file__).resolve().parent.parent),
+            "gpu_mib": gpu_mib,
+            "guard": self._guard.stats() if self._guard is not None else None,
+            "requests": self._counts.snapshot(),
+            "started_at": self._started_at,
+            "pid": os.getpid(),
+        }
+
     def _model_call(self) -> AbstractContextManager[None]:
         """The slot a model call runs in: the guard's one-at-a-time queue, or no restriction without a guard."""
         return self._guard.serialised() if self._guard is not None else nullcontext()
 
-    def _rerank(self, connection: socket.socket, request: dict[str, Any]) -> None:
+    def _rerank(self, connection: socket.socket, request: dict[str, Any], caller: str | None = None) -> None:
         query, texts = request.get("query"), request.get("texts")
         if (
             set(request) != {"op", "query", "texts"}
@@ -219,6 +280,7 @@ class EmbeddingSocketDaemon:
             scores = [float(score) for score in raw_scores]
             if len(scores) != len(texts) or not all(math.isfinite(score) for score in scores):
                 raise ValueError("invalid rerank scores")
+            self._counts.record(caller, "rerank")
             self._send(connection, {"ok": True, "scores": scores})
         except Exception:
             self._send(connection, {"ok": False, "error": "rerank unavailable"})
@@ -312,7 +374,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run the private Severian Qwen embedding sidecar.")
     parser.add_argument("--socket", required=True, type=_absolute_socket_argument)
     args = parser.parse_args(argv)
-    daemon = EmbeddingSocketDaemon(args.socket, reranker=reranker_from_env(), guard=guard_from_env(sidecar_device()))
+    device = sidecar_device()
+    hooks = torch_cuda_hooks(device)
+    daemon = EmbeddingSocketDaemon(
+        args.socket,
+        reranker=reranker_from_env(),
+        guard=guard_from_env(device),
+        reranker_name=rerank_model(),
+        memory_mib=hooks[0] if hooks is not None else None,
+    )
 
     def _stop(_signum: int, _frame: object) -> None:
         daemon.close()

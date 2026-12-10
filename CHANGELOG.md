@@ -18,6 +18,15 @@ variables; see the Configuration table in the [README](README.md).
   normal three attempts 1,996 of 2,000 succeeded, against 1,998 without.
 - **`SEVERIAN_SIDECAR_MAX_TOKENS` bounds the tokens per encode in the sidecar.** Off by default (the model's own
   limit). A text longer than the bound gets a different vector, so set it before indexing, not after.
+- **The embedding sidecar answers `describe`.** `health` only says it is up. `describe` (client method
+  `RemoteQwenEmbedding.describe()`) returns the model and revision, dimension, device, reranker, installed package
+  version, the source directory it is running from, GPU memory held (null on a CPU sidecar or when unreadable), the
+  memory guard's counters, start time, pid, and requests served per caller label and operation. It never returns
+  request text, and it does not wait for the model, so it still answers while the sidecar is busy. Callers can name
+  themselves with `SEVERIAN_CALLER_LABEL` (or `caller=` on the client); a request without a label is counted as
+  `unlabelled`, and at most 32 distinct labels are kept (the rest count under `other`). Requests from older clients are
+  unchanged. An older sidecar refuses a labelled request and `describe`, so set the label only after the sidecar is
+  upgraded.
 
 ### Fixed
 - **A bare `pytest`, and CI, now run every test in the tree.** `pyproject.toml` lists the test folders by hand and four

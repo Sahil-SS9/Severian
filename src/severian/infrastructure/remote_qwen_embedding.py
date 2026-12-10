@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from severian.infrastructure.qwen_embedding import QwenEmbedding
+from severian.infrastructure.sidecar_guard import CALLER_LABEL_ENV, valid_caller_label
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +87,23 @@ def _validated_absolute_socket_path(socket_path: str | Path) -> Path:
     return path
 
 
+def _caller_from_env() -> str | None:
+    """``SEVERIAN_CALLER_LABEL``: the name this process gives the sidecar for its request counts; None when unset.
+
+    A malformed value is ignored with a warning that does not repeat it. The label is sent only when set, so a
+    sidecar that predates it (it rejects the extra key) keeps working until an operator sets the variable.
+    """
+    raw = os.environ.get(CALLER_LABEL_ENV, "").strip()
+    if not raw:
+        return None
+    if not valid_caller_label(raw):
+        logger.warning(
+            "%s is not a valid caller label (1 to 32 letters, digits, '.', '_' or '-'); none is sent", CALLER_LABEL_ENV
+        )
+        return None
+    return raw
+
+
 class RemoteQwenEmbedding(QwenEmbedding):
     """The exact Qwen embedding contract served by one local sidecar.
 
@@ -100,15 +118,21 @@ class RemoteQwenEmbedding(QwenEmbedding):
         *,
         timeout_seconds: float = 5.0,
         max_attempts: int = 3,
+        caller: str | None = None,
     ) -> None:
         if not math.isfinite(timeout_seconds) or timeout_seconds <= 0.0:
             raise ValueError("remote Qwen timeout_seconds must be finite and positive")
         if not isinstance(max_attempts, int) or max_attempts < 1:
             raise ValueError("remote Qwen max_attempts must be a positive integer")
+        if caller is not None and not valid_caller_label(caller):
+            raise ValueError("remote Qwen caller label must be 1 to 32 letters, digits, '.', '_' or '-'")
         super().__init__()
         self.socket_path = _validated_absolute_socket_path(socket_path)
         self.timeout_seconds = timeout_seconds
         self.max_attempts = max_attempts
+        # R-2: the name the sidecar counts this caller's requests under. None (the default, and what an unset
+        # SEVERIAN_CALLER_LABEL gives) sends no label, exactly the requests older clients send.
+        self.caller = caller if caller is not None else _caller_from_env()
         # 0.6.4: how many texts this client cut to MAX_TEXT_CHARS (each cut is also logged).
         self.truncated = 0
 
@@ -126,6 +150,14 @@ class RemoteQwenEmbedding(QwenEmbedding):
             raise RemoteEmbeddingProtocolError("remote Qwen sidecar returned an invalid health response")
         return True
 
+    def describe(self) -> dict[str, Any]:
+        """What the sidecar is: model, revision, device, build, GPU memory, request counts (R-2).
+
+        A sidecar older than R-2 answers ``invalid request``, which surfaces here as a protocol error.
+        """
+        response = self._request({"op": "describe"})
+        return {key: value for key, value in response.items() if key != "ok"}
+
     def encode(self, text: str) -> list[float]:
         return self._encode("encode", text)
 
@@ -142,7 +174,10 @@ class RemoteQwenEmbedding(QwenEmbedding):
                 len(text), MAX_TEXT_CHARS, operation, self.truncated,
             )
             text = cut_to_limit(text)
-        response = self._request({"op": operation, "text": text})
+        payload: dict[str, Any] = {"op": operation, "text": text}
+        if self.caller is not None:
+            payload["caller"] = self.caller
+        response = self._request(payload)
         return self._validated_vector(response)
 
     def _request(self, payload: dict[str, Any], limit: int = MAX_REQUEST_BYTES) -> dict[str, Any]:
@@ -237,16 +272,24 @@ class RemoteReranker:
     Chat-path call: one short attempt. Any failure raises, and ``reranked`` then keeps the original order.
     """
 
-    def __init__(self, socket_path: str | Path, *, timeout_seconds: float = 2.0) -> None:
+    def __init__(self, socket_path: str | Path, *, timeout_seconds: float = 2.0, caller: str | None = None) -> None:
         self.socket_path = _validated_absolute_socket_path(socket_path)
-        self._transport = RemoteQwenEmbedding(self.socket_path, timeout_seconds=timeout_seconds, max_attempts=1)
+        self._transport = RemoteQwenEmbedding(
+            self.socket_path, timeout_seconds=timeout_seconds, max_attempts=1, caller=caller
+        )
+
+    def _payload(self, query: str, texts: list[str], cap: int) -> dict[str, Any]:
+        payload: dict[str, Any] = {"op": "rerank", "query": query[:cap], "texts": [t[:cap] for t in texts]}
+        if self._transport.caller is not None:
+            payload["caller"] = self._transport.caller
+        return payload
 
     def score(self, query: str, texts: list[str]) -> list[float]:
         cap = RERANK_TEXT_CHARS
-        payload: dict[str, Any] = {"op": "rerank", "query": query[:cap], "texts": [t[:cap] for t in texts]}
+        payload = self._payload(query, texts, cap)
         while len(_encoded(payload)) > RERANK_REQUEST_BYTES and cap > 64:
             cap //= 2
-            payload = {"op": "rerank", "query": query[:cap], "texts": [t[:cap] for t in texts]}
+            payload = self._payload(query, texts, cap)
         scores = self._transport._request(payload, RERANK_REQUEST_BYTES).get("scores")
         if not isinstance(scores, list) or len(scores) != len(texts):
             raise RemoteEmbeddingProtocolError("remote rerank returned the wrong number of scores")

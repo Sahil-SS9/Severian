@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import gc
 import logging
+import re
 import threading
 from collections import deque
 from collections.abc import Callable, Iterator
@@ -26,6 +27,18 @@ _LOG = logging.getLogger(__name__)
 _MIB = 1024 * 1024
 GPU_CEILING_ENV = "SEVERIAN_SIDECAR_GPU_MIB"
 MAX_TOKENS_ENV = "SEVERIAN_SIDECAR_MAX_TOKENS"
+CALLER_LABEL_ENV = "SEVERIAN_CALLER_LABEL"
+# R-2: how many distinct caller labels the sidecar keeps counts for; later ones are counted under OTHER_LABEL, so
+# a misbehaving client cannot grow the table without bound.
+MAX_CALLER_LABELS = 32
+UNLABELLED = "unlabelled"
+OTHER_LABEL = "other"
+_CALLER_LABEL = re.compile(r"[A-Za-z0-9._-]{1,32}")
+
+
+def valid_caller_label(value: object) -> bool:
+    """A caller label is 1 to 32 ASCII letters, digits, dots, underscores or hyphens (a name, never text)."""
+    return isinstance(value, str) and _CALLER_LABEL.fullmatch(value) is not None
 
 
 def gpu_ceiling_mib() -> int | None:
@@ -169,6 +182,28 @@ class GpuGuard:
             _LOG.warning(message)
 
 
+class RequestCounts:
+    """Requests the sidecar served, by caller label and operation (R-2). Counts only: never text, never a payload."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._counts: dict[str, dict[str, int]] = {}
+
+    def record(self, label: str | None, operation: str) -> None:
+        name = label or UNLABELLED
+        with self._lock:
+            if name not in self._counts:
+                named = len(self._counts) - (1 if OTHER_LABEL in self._counts else 0)
+                if named >= MAX_CALLER_LABELS:
+                    name = OTHER_LABEL
+            per_operation = self._counts.setdefault(name, {})
+            per_operation[operation] = per_operation.get(operation, 0) + 1
+
+    def snapshot(self) -> dict[str, dict[str, int]]:
+        with self._lock:
+            return {name: dict(per_operation) for name, per_operation in self._counts.items()}
+
+
 def guard_from_env(device: str) -> GpuGuard | None:
     """The guard ``SEVERIAN_SIDECAR_GPU_MIB`` asks for on ``device``; None when unset or the device is not CUDA."""
     ceiling = gpu_ceiling_mib()
@@ -185,11 +220,17 @@ def guard_from_env(device: str) -> GpuGuard | None:
 
 
 __all__ = [
+    "CALLER_LABEL_ENV",
     "GPU_CEILING_ENV",
+    "MAX_CALLER_LABELS",
     "MAX_TOKENS_ENV",
+    "OTHER_LABEL",
+    "UNLABELLED",
     "GpuGuard",
+    "RequestCounts",
     "cuda_device_index",
     "gpu_ceiling_mib",
     "guard_from_env",
     "torch_cuda_hooks",
+    "valid_caller_label",
 ]
