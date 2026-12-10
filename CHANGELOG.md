@@ -24,6 +24,13 @@ variables; see the Configuration table in the [README](README.md).
   today's term list, word for word. Measured on 100 real turns over 1,000 characters from the private
   store copy: see `docs/` evidence for the numbers (top-10 overlap, share of prefetch texts changed,
   words-stage seconds).
+- **A question about the past no longer reads the whole scope.** When a search switches to the history
+  view it needs the memories that a hit replaced, and it listed every memory in the scope to find the few
+  that named one of the hits: about 81,000 records decoded per affected recall on the default profile, 3 to
+  5 seconds, whatever the message's length. It now asks the repository for the rows that name one of the
+  hits as their replacement (`list_memories_replaced_by`, in the port, SQLite, PostgreSQL and the contract
+  fake together). The output is identical: the same predecessors, the same labels, the same earlier
+  content beside the memory that replaced it.
 
 ## [0.6.7] - 2026-12-06
 

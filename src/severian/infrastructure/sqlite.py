@@ -1334,6 +1334,30 @@ class SQLiteRepository(TaskNoteStore):
         with self.engine.connect() as connection:
             return [Memory.model_validate(value) for value in connection.execute(query).scalars()]
 
+    def list_memories_replaced_by(self, scope: Scope, replacement_ids: Sequence[str]) -> list[Memory]:
+        """ACTIVE memories in scope whose ``replaced_by_id`` is one of ``replacement_ids`` (R-22).
+
+        The bounded read a history-view search needs: only the rows that name one of the hits as their
+        replacement, instead of every memory in the scope. A superseded row is excluded exactly as
+        ``list_memories`` excludes it.
+        """
+        self._require_scope(scope)
+        wanted = sorted({str(value) for value in replacement_ids})
+        if not wanted:
+            return []
+        query = (
+            select(records.c.payload)
+            .where(
+                records.c.record_type == "memory",
+                *self._scope_predicates(scope),
+                func.json_extract(records.c.payload, "$.superseded_by_id").is_(None),
+                func.json_extract(records.c.payload, "$.replaced_by_id").in_(wanted),
+            )
+            .order_by(func.json_extract(records.c.payload, "$.created_at"), records.c.id)
+        )
+        with self.engine.connect() as connection:
+            return [Memory.model_validate(value) for value in connection.execute(query).scalars()]
+
     def list_memories(self, scope: Scope) -> list[Memory]:
         """List ACTIVE memories only — superseded revisions are excluded.
 

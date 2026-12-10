@@ -725,10 +725,11 @@ class MemoryService:
 
         if view == "now":
             return [item for item in pool if not closed(item)], {}
-        # Who replaced whom, including predecessors that did not rank into the pool themselves.
+        # Who replaced whom, including predecessors that did not rank into the pool themselves. R-22: a
+        # lookup of the rows naming one of the hits as their replacement, not a read of the whole scope.
         wanted = {item.memory.id for item in pool}
         predecessors: dict[str, dict[str, Memory]] = {}
-        for memory in self._repository.list_memories(scope):
+        for memory in self._repository.list_memories_replaced_by(scope, sorted(wanted)):
             target = memory.replaced_by_id
             if target is None or target not in wanted or memory.valid_until is None:
                 continue

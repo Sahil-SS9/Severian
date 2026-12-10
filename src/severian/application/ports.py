@@ -247,6 +247,15 @@ class ScopedCanonicalPort(Protocol):
         """Active memories in scope derived from any of the given observations."""
         ...
 
+    def list_memories_replaced_by(self, scope: Scope, replacement_ids: Sequence[str]) -> list[Memory]:
+        """ACTIVE memories in scope whose ``replaced_by_id`` is one of ``replacement_ids``.
+
+        The bounded form of "which memories did these replace": reads only the rows that name one of
+        ``replacement_ids`` as their replacement, never the whole scope. A closed memory that is also
+        superseded is excluded, exactly as ``list_memories`` excludes it.
+        """
+        ...
+
     def list_trigger_memories(self, scope: Scope) -> list[Memory]:
         """ACTIVE memories that carry a trigger (instructions for later), oldest first."""
         ...
