@@ -528,6 +528,44 @@ def test_daemon_rejects_connections_above_its_bounded_parallelism(tmp_path: Path
                 client.close()
 
 
+def test_daemon_serves_thirty_two_simultaneous_callers(tmp_path: Path) -> None:
+    """R-23: at 16 simultaneous callers the old 16-slot cap dropped about one rerank in eight, with or without the
+    memory guard, because a slot is freed only after its reply is sent. 32 callers at once must all be served."""
+
+    class _BlockingEmbedding(_FakeEmbedding):
+        def __init__(self) -> None:
+            super().__init__()
+            self.release = threading.Event()
+            self._lock = threading.Lock()
+
+        def encode(self, text: str) -> list[float]:
+            with self._lock:
+                self.calls.append(("encode", text))
+            assert self.release.wait(timeout=5)
+            return _unit_vector(0)
+
+    path = tmp_path / "thirty-two.sock"
+    embedding = _BlockingEmbedding()
+    clients: list[socket.socket] = []
+    with _running_daemon(path, embedding):
+        try:
+            for _ in range(32):
+                client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                client.settimeout(2)
+                client.connect(str(path))
+                client.sendall(b'{"op":"encode","text":"hold"}\n')
+                client.shutdown(socket.SHUT_WR)
+                clients.append(client)
+            deadline = time.monotonic() + 2
+            while len(embedding.calls) < 32 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert len(embedding.calls) == 32, f"only {len(embedding.calls)} of 32 simultaneous callers were served"
+        finally:
+            embedding.release.set()
+            for client in clients:
+                client.close()
+
+
 def test_daemon_ignores_a_disconnected_client_during_response() -> None:
     server, client = socket.socketpair()
     try:

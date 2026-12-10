@@ -54,7 +54,10 @@ class EmbeddingSocketDaemon:
     """Serve one preloaded Qwen embedding provider over a private Unix socket."""
 
     MAX_REQUEST_BYTES = RERANK_REQUEST_BYTES
-    MAX_CONCURRENT_CONNECTIONS = 16
+    # R-23: a slot is freed only after its reply is sent, so at 16 the cap itself dropped about one rerank in eight
+    # at 16 simultaneous callers (guard on or off). 64 served every request at 16 and 32 callers in the B-1 replay.
+    # Each slot is one thread, mostly waiting on the socket or the model lock.
+    MAX_CONCURRENT_CONNECTIONS = 64
     REQUEST_TIMEOUT_SECONDS = 2.0
 
     def __init__(

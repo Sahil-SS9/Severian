@@ -39,6 +39,10 @@ variables; see the Configuration table in the [README](README.md).
   left exactly as found.
 
 ### Fixed
+
+- **The embedding sidecar serves 64 callers at once, not 16 (R-23).** A connection slot is freed only after its
+  reply is sent, so with 16 programs recalling at once about one rerank in eight was refused and silently skipped,
+  with or without the memory guard. 64 slots served every request at 16 and 32 callers in the replay.
 - **`severian_task_progress` `list` returns a short page.** On the live store it returned 272 notes with their whole
   text (about 350 KB), too much for a model to read in one result. It now returns each note's name, time and first 200
   characters, newest first, 50 to a page (and never more than a fixed character budget, so a page stays under 20,000
