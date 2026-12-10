@@ -177,3 +177,25 @@ def test_a_write_in_flight_is_not_cached_over(tmp_path: Path) -> None:
     after = {hit.memory_id for hit in index.search(SCOPE, "zebra-marker the new memory", limit=5)}
     assert new.id in after, "the cache kept a matrix from before the write, forever"
     index.close()
+
+# -- LA-K8: two scopes must not evict each other ----------------------------------------------------
+
+def test_two_scopes_alternated_read_the_vectors_once_each(tmp_path: Path) -> None:
+    """A recall asks the session scope, then the bootstrap one: neither may evict the other."""
+    other = Scope(
+        tenant_id="t1",
+        profile_id="p1",
+        collection_id="bootstrap",
+        agent_id="a1",
+        session_id="s1",
+    )
+    index = LocalVectorIndex(tmp_path / "two.vec", HashEmbedding(dimension=32))
+    for number in range(10):
+        index.upsert(_memory(number))
+        index.upsert(_memory(number, scope=other))
+    recorder = recording(index)
+    for _ in range(5):
+        index.search(SCOPE, "alpha beta", limit=5)
+        index.search(other, "alpha beta", limit=5)
+    assert recorder.reads == 2, f"two scopes alternating read the vectors {recorder.reads} times for 10 searches"
+    index.close()

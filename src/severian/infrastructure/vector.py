@@ -7,6 +7,7 @@ import os
 import re
 import sqlite3
 import struct
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -264,10 +265,14 @@ class LocalVectorIndex:
         from severian.infrastructure.native_accel import NativeAccelAdapter
 
         self._native_accel: NativeAccelAdapter | None = None
-        # R-6: the last scope's scoring matrix and the stamp it was built from. One entry is enough:
-        # a recall asks the session scope and then the bootstrap one, and the next recall starts from
-        # whichever it asks first.
-        self._matrix_cache: tuple[tuple[object, ...], tuple[str, ...], list[str], Any, float] | None = None
+        # R-6 + LA-K8: each scope's scoring matrix and the stamp it was built from, newest last. A
+        # recall asks the session scope and then the bootstrap one, so a single entry would evict on
+        # every search for every profile that has bootstrap rows. The whole map stays inside the same
+        # byte budget.
+        self._matrix_cache: OrderedDict[tuple[str, ...], tuple[tuple[object, ...], list[str], Any, float]] = (
+            OrderedDict()
+        )
+        self._matrix_cache_bytes = 0
         # Bumped on every write this object makes; PRAGMA data_version covers everyone else's.
         self._write_seq = 0
         self.connection = sqlite3.connect(self.path, timeout=30, check_same_thread=False)
@@ -580,9 +585,10 @@ class LocalVectorIndex:
         # every search, and a miss re-reads exactly as before; the results are identical either way.
         scope_key = self._scope_key(scope)
         stamp = self._change_stamp() if vector_cache_enabled() else None
-        cached = self._matrix_cache
-        if stamp is not None and cached is not None and cached[0] == stamp and cached[1] == scope_key:
-            memory_ids, matrix32, row_norm = cached[2], cached[3], cached[4]
+        cached = self._matrix_cache.get(scope_key) if stamp is not None else None
+        if cached is not None and cached[0] == stamp:
+            self._matrix_cache.move_to_end(scope_key)
+            memory_ids, matrix32, row_norm = cached[1], cached[2], cached[3]
         else:
             rows = self._fetch_rows(
                 f"""SELECT memory_id, vector FROM memory_vectors
@@ -596,8 +602,8 @@ class LocalVectorIndex:
             memory_ids, matrix32, row_norm = self._build_matrix(rows)
             # LA-K7: a write that lands between the stamp and the fetch would leave this matrix short a
             # row with a stamp that still matches afterwards, so the stamp is read again before caching.
-            if stamp is not None and self._change_stamp() == stamp and int(matrix32.nbytes) <= vector_cache_max_bytes():
-                self._matrix_cache = (stamp, scope_key, memory_ids, matrix32, row_norm)
+            if stamp is not None and self._change_stamp() == stamp:
+                self._cache_matrix(scope_key, stamp, memory_ids, matrix32, row_norm)
         dim = self.embedding.dimension
         n = len(memory_ids)
         if not bool(np.isfinite(matrix32).all()):
@@ -643,6 +649,28 @@ class LocalVectorIndex:
         # stored rows, so it is computed once with the matrix and cached beside it (R-6).
         row_norm = float(_np.sqrt(_np.max(_np.einsum("ij,ij->i", matrix, matrix, dtype=_np.float64))))
         return [str(row[0]) for row in rows], matrix, row_norm
+
+    def _cache_matrix(
+        self,
+        scope_key: tuple[str, ...],
+        stamp: tuple[object, ...],
+        memory_ids: list[str],
+        matrix32: Any,
+        row_norm: float,
+    ) -> None:
+        """Keep this scope's matrix, evicting the least recently used until the byte budget holds (R-6)."""
+        size = int(matrix32.nbytes)
+        budget = vector_cache_max_bytes()
+        if size > budget:
+            return
+        previous = self._matrix_cache.pop(scope_key, None)
+        if previous is not None:
+            self._matrix_cache_bytes -= int(previous[2].nbytes)
+        self._matrix_cache[scope_key] = (stamp, memory_ids, matrix32, row_norm)
+        self._matrix_cache_bytes += size
+        while self._matrix_cache_bytes > budget and len(self._matrix_cache) > 1:
+            _evicted_key, evicted = self._matrix_cache.popitem(last=False)
+            self._matrix_cache_bytes -= int(evicted[2].nbytes)
 
     def _change_stamp(self) -> tuple[object, ...]:
         """A cheap stamp that changes on any write to the index file, by this object or another one.

@@ -89,6 +89,10 @@ variables; see the Configuration table in the [README](README.md).
   from before the write. After the commit the stamp still matched, so every later search served a matrix
   missing that memory. The counter now moves after the write is visible, and on failure too, and the stamp
   is read again after the fetch so a matrix is only cached when nothing wrote while it was being read.
+- **The vector cache holds a few scopes, not one.** A recall asks the session scope and then the
+  bootstrap scope, so with a single entry every search on a profile that has bootstrap rows evicted the
+  other scope's matrix and the cache did nothing. The cache is now an ordered map of scopes inside the
+  same byte budget, least recently used evicted first, so the two scopes a recall needs stay put.
 
 ## [0.6.7] - 2026-12-06
 
