@@ -110,8 +110,11 @@ def build_bundle(
     :func:`build_bundle` callers for production wiring.
 
     ``embedding`` accepts any :class:`EmbeddingProvider` (e.g. Granite
-    R2). When omitted, the deterministic :class:`HashEmbedding` is used
-    — the default is always safe and dependency-free.
+    R2) and takes precedence over the environment. When omitted, the
+    provider is resolved from ``SEVERIAN_EMBEDDING`` via
+    :func:`embedding_from_env` in both backends, so ``qwen`` selects the
+    Qwen provider. An unset or blank selector falls back to the
+    deterministic, dependency-free :class:`HashEmbedding`.
     """
     backend = (backend or "sqlite").lower()
     if backend == "sqlite":
