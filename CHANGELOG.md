@@ -69,6 +69,10 @@ variables; see the Configuration table in the [README](README.md).
   rather than one per hit, and a profile with no bootstrap rows — the default — no longer pays two full
   searches to find nothing: one count answers it. Measured on a copy of the live store with the live
   switch set: 11 to 13 statements per recall, from about 100.
+- **The one-embedding fix now covers PostgreSQL too.** `LocalVectorIndex` took its query vector from the
+  per-recall cache, so a recall embedded the question once; `PGVectorIndex` still called the encoder
+  directly, so a PostgreSQL recall with a non-empty bootstrap scope embedded it twice. Both indexes use
+  the cache now, and a PostgreSQL regression test asserts one encode with both scopes still assembled.
 
 ## [0.6.7] - 2026-12-06
 

@@ -25,7 +25,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from severian.application.message_units import MESSAGE_UNIT_KIND, message_units_enabled
 from severian.application.ports import CanonicalRepository
-from severian.application.retrieval import recall_stage, stop_recall_on_deadline
+from severian.application.retrieval import cached_query_vector, recall_stage, stop_recall_on_deadline
 from severian.domain.hits import VectorHit
 from severian.domain.models import Memory, Scope
 from severian.infrastructure.embedding_metadata import (
@@ -307,7 +307,12 @@ class PGVectorIndex:
         # encode(), while queries use encode_query() when available.
         with recall_stage("embed"):
             encode_query = getattr(self.embedding, "encode_query", None)
-            query_vector = encode_query(query) if encode_query is not None else self.embedding.encode(query)
+            # R-8: the same per-recall cache the SQLite index uses, so a recall that asks the session and
+            # the bootstrap scope embeds the question once on PostgreSQL too. Keyed per table and query.
+            query_vector = cached_query_vector(
+                (self.table_name, query),
+                lambda: encode_query(query) if encode_query is not None else self.embedding.encode(query),
+            )
         distance = self._table.c.vector.cosine_distance(query_vector)
         stmt = (
             select(
