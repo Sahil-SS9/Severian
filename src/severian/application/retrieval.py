@@ -102,7 +102,11 @@ def recall_deadline_ms() -> int | None:
         value = int(raw)
     except ValueError:
         return None
-    return max(0, value)
+    if value <= 0:
+        # LA-K4: zero and negatives mean no limit, exactly like a malformed value. A deadline that has
+        # already passed on every recall would empty every recall, which is never what "0" means.
+        return None
+    return value
 
 
 @dataclass

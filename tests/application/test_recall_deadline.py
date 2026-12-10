@@ -281,16 +281,16 @@ def _service(repository, fts, vector):  # noqa: ANN001, ANN202
 
 
 def test_the_deadline_comes_from_the_switch(monkeypatch: pytest.MonkeyPatch) -> None:
-    """SEVERIAN_RECALL_DEADLINE_MS sets the deadline; unset means no limit."""
+    """SEVERIAN_RECALL_DEADLINE_MS sets the deadline; unset, zero and nonsense mean no limit."""
     monkeypatch.delenv("SEVERIAN_RECALL_DEADLINE_MS", raising=False)
     assert RecallClock.from_env().deadline_ms is None
     monkeypatch.setenv("SEVERIAN_RECALL_DEADLINE_MS", "250")
     assert RecallClock.from_env().deadline_ms == 250
-    monkeypatch.setenv("SEVERIAN_RECALL_DEADLINE_MS", "0")
-    assert RecallClock.from_env().deadline_ms == 0
+    # LA-K4: zero and negatives are "no limit", like a malformed value — never an empty recall.
+    for value in ("0", "-1", "-500", "0.4", "soon", " "):
+        monkeypatch.setenv("SEVERIAN_RECALL_DEADLINE_MS", value)
+        assert RecallClock.from_env().deadline_ms is None, value
 
-
-# -- 5. PostgreSQL: the statement timeout -----------------------------------------------------------
 
 PG_DSN = os.environ.get("SEVERIAN_PG_DSN", "")
 

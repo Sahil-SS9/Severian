@@ -47,6 +47,14 @@ variables; see the Configuration table in the [README](README.md).
   than inside one, the recall returned nothing and the record said `stopped: false`, so nothing was
   logged above debug level. Each of the three early returns now records the stage it ended after and a
   reason, like the ones the stage guards already wrote.
+- **`SEVERIAN_RECALL_DEADLINE_MS=0` means no limit, not an empty recall.** Zero and negative values
+  were read as a deadline already spent, so every recall returned nothing. They are now treated like a
+  malformed value: no limit, today's behaviour.
+- **What the recall deadline does not bound (LA-K5, no code):** it bounds the search statements, not
+  the whole recall. The sidecar calls (embedding, rerank) and the in-memory scoring run outside it, and
+  the SQLite handler fires between virtual-machine steps, so one long step can overrun the limit by its
+  own duration. What it does guarantee: the statement is stopped, nothing keeps running, and the recall
+  returns what it has with the reason recorded.
 
 ## [0.6.7] - 2026-12-06
 
