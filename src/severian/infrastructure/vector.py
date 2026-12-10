@@ -7,6 +7,7 @@ import os
 import re
 import sqlite3
 import struct
+import threading
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
@@ -273,6 +274,9 @@ class LocalVectorIndex:
             OrderedDict()
         )
         self._matrix_cache_bytes = 0
+        # LA-K12: every searching thread reads, promotes and evicts in that map. The matrix build stays
+        # outside the lock; only the map's own operations are guarded.
+        self._matrix_cache_lock = threading.Lock()
         # Bumped on every write this object makes; PRAGMA data_version covers everyone else's.
         self._write_seq = 0
         self.connection = sqlite3.connect(self.path, timeout=30, check_same_thread=False)
@@ -411,6 +415,12 @@ class LocalVectorIndex:
             rows = [_row(memory, self.embedding.encode(memory.content)) for memory in memories]
             self.connection.executemany(_UPSERT_SQL, rows)
             self.connection.commit()
+        except Exception:
+            # LA-K11: the batch is one transaction. A failure part-way must leave nothing behind — rows
+            # already written sit in an open transaction on this shared connection, and the next write
+            # would commit them.
+            self.connection.rollback()
+            raise
         finally:
             # LA-K7: after the commit, and on failure.
             self._write_seq += 1
@@ -585,10 +595,15 @@ class LocalVectorIndex:
         # every search, and a miss re-reads exactly as before; the results are identical either way.
         scope_key = self._scope_key(scope)
         stamp = self._change_stamp() if vector_cache_enabled() else None
-        cached = self._matrix_cache.get(scope_key) if stamp is not None else None
-        if cached is not None and cached[0] == stamp:
-            self._matrix_cache.move_to_end(scope_key)
-            memory_ids, matrix32, row_norm = cached[1], cached[2], cached[3]
+        hit = None
+        if stamp is not None:
+            with self._matrix_cache_lock:
+                entry = self._matrix_cache.get(scope_key)
+                if entry is not None and entry[0] == stamp:
+                    self._matrix_cache.move_to_end(scope_key)
+                    hit = entry
+        if hit is not None:
+            memory_ids, matrix32, row_norm = hit[1], hit[2], hit[3]
         else:
             rows = self._fetch_rows(
                 f"""SELECT memory_id, vector FROM memory_vectors
@@ -663,14 +678,15 @@ class LocalVectorIndex:
         budget = vector_cache_max_bytes()
         if size > budget:
             return
-        previous = self._matrix_cache.pop(scope_key, None)
-        if previous is not None:
-            self._matrix_cache_bytes -= int(previous[2].nbytes)
-        self._matrix_cache[scope_key] = (stamp, memory_ids, matrix32, row_norm)
-        self._matrix_cache_bytes += size
-        while self._matrix_cache_bytes > budget and len(self._matrix_cache) > 1:
-            _evicted_key, evicted = self._matrix_cache.popitem(last=False)
-            self._matrix_cache_bytes -= int(evicted[2].nbytes)
+        with self._matrix_cache_lock:
+            previous = self._matrix_cache.pop(scope_key, None)
+            if previous is not None:
+                self._matrix_cache_bytes -= int(previous[2].nbytes)
+            self._matrix_cache[scope_key] = (stamp, memory_ids, matrix32, row_norm)
+            self._matrix_cache_bytes += size
+            while self._matrix_cache_bytes > budget and len(self._matrix_cache) > 1:
+                _evicted_key, evicted = self._matrix_cache.popitem(last=False)
+                self._matrix_cache_bytes -= int(evicted[2].nbytes)
 
     def _change_stamp(self) -> tuple[object, ...]:
         """A cheap stamp that changes on any write to the index file, by this object or another one.

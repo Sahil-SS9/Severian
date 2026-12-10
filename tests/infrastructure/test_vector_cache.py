@@ -199,3 +199,29 @@ def test_two_scopes_alternated_read_the_vectors_once_each(tmp_path: Path) -> Non
         index.search(other, "alpha beta", limit=5)
     assert recorder.reads == 2, f"two scopes alternating read the vectors {recorder.reads} times for 10 searches"
     index.close()
+
+
+# -- LA-K11: a failed bulk upsert must roll back ------------------------------------------------
+
+def test_a_failed_bulk_upsert_rolls_back(tmp_path: Path) -> None:
+    """A mid-batch failure leaves nothing behind: the batch is one transaction, as its docstring says.
+
+    The LA-K7 fix replaced `upsert_many`'s `except: rollback; raise` with a bare `finally`, so a batch
+    that failed part-way left its rows in an open transaction and the next write committed them
+    (Kensei's LA-K11 PoC: two rows where v0.6.7 leaves one).
+    """
+    index = LocalVectorIndex(tmp_path / "batch.vec", HashEmbedding(dimension=32))
+    batch = [_memory(1), _memory(2), _memory(3)]
+    index.connection.execute(
+        f"CREATE TRIGGER fail_mid AFTER INSERT ON memory_vectors WHEN NEW.memory_id = '{batch[1].id}' "
+        "BEGIN SELECT RAISE(ABORT, 'simulated mid-batch failure'); END"
+    )
+    index.connection.commit()
+
+    with pytest.raises(Exception):  # noqa: B017 - the driver's error type is not the point
+        index.upsert_many(batch)
+
+    index.upsert(_memory(99))  # an ordinary later write must not commit the failed batch
+    rows = index.connection.execute("SELECT count(*) FROM memory_vectors").fetchone()[0]
+    assert rows == 1, f"the failed batch left {rows - 1} row(s) behind for the next write to commit"
+    index.close()

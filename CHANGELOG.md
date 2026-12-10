@@ -93,6 +93,11 @@ variables; see the Configuration table in the [README](README.md).
   bootstrap scope, so with a single entry every search on a profile that has bootstrap rows evicted the
   other scope's matrix and the cache did nothing. The cache is now an ordered map of scopes inside the
   same byte budget, least recently used evicted first, so the two scopes a recall needs stay put.
+- **A failed bulk upsert rolls back again.** The previous fix kept the write counter's move in a
+  `finally` but lost the `except: rollback; raise` beside it, so a batch that failed part-way left its
+  rows in an open transaction on the shared connection and the next write committed them — two rows where
+  v0.6.7 leaves one. The rollback is back, the counter still moves on failure, and the cache's scope map
+  is now guarded by a lock because every searching thread reads, promotes and evicts in it.
 
 ## [0.6.7] - 2026-12-06
 
