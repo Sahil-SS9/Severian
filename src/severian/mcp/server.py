@@ -31,6 +31,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from severian.application.derivation import DerivationGateway
+from severian.application.note_listing import InvalidCursorError, note_listing
 from severian.application.service import MemoryService
 from severian.domain.errors import ConflictError, NotFoundError
 from severian.domain.models import Scope
@@ -309,6 +310,7 @@ class TaskProgressArgs(BaseModel):
     state: str | None = Field(default=None)
     metadata: dict[str, Any] = Field(default_factory=dict)
     include_history: bool = False
+    cursor: str | None = Field(default=None, min_length=1, max_length=400)
 
     @field_validator("task", "state")
     @classmethod
@@ -442,7 +444,9 @@ _TOOLS: tuple[ToolDefinition, ...] = (
         name="severian_task_progress",
         description=(
             "Where you left off on a task, kept across chats and sessions. action: set (needs "
-            "state), get, list, clear. Notes are never returned by severian_search. All scope "
+            "state), get, list, clear. list returns 50 tasks a page, newest first, each with its name, "
+            "time and the first 200 characters; pass next_cursor as cursor for the next page, and use "
+            "get for a task's full text. Notes are never returned by severian_search. All scope "
             "dimensions are mandatory."
         ),
         input_schema=TaskProgressArgs.model_json_schema(),
@@ -759,13 +763,14 @@ class SeverianMCPServer:
         args = TaskProgressArgs.model_validate(arguments)
         scope = self._resolve_mcp_scope(args.scope())
         action = args.action
+        if args.cursor is not None and action != "list":
+            return _result(_text_content(_safe_json({"error": "invalid arguments"}), is_error=True), request_id)
         if action == "list":
-            return _result(
-                _text_content(
-                    _safe_json({"tasks": [self._note_entry(n) for n in self._service.list_task_notes(scope)]})
-                ),
-                request_id,
-            )
+            try:
+                page = note_listing(self._service.list_task_notes(scope), cursor=args.cursor)
+            except InvalidCursorError:
+                return _result(_text_content(_safe_json({"error": "invalid cursor"}), is_error=True), request_id)
+            return _result(_text_content(_safe_json(page)), request_id)
         task = (args.task or "").strip()
         if not task or len(task) > 200:
             return _result(

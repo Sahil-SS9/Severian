@@ -8,8 +8,9 @@ tools** with the Hermes plugin's full feature set:
 
 `severian_ingest_observation` (save), `severian_search` (hybrid retrieval + `derive:true` for inline draining),
 `severian_get_observation` (fetch one), `severian_correct` (revise a wrong fact), `severian_forget` (erase with
-audit trail), `severian_task_progress` (cross-session task state), `severian_search_shared` (governed multi-agent
-read; your own scope plus explicitly listed agent ids).
+audit trail), `severian_task_progress` (cross-session task state; `list` returns 50 tasks a page, newest first, each
+with its name, time and first 200 characters, and a `next_cursor` to pass back as `cursor`; `get` returns one task's full
+text), `severian_search_shared` (governed multi-agent read; your own scope plus explicitly listed agent ids).
 
 Every tool call carries an explicit five-dimensional scope: `tenant_id`, `profile_id`, `collection_id`,
 `agent_id`, `session_id`. There is no default scope, and another scope's memories are never returned.

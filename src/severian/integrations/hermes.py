@@ -40,6 +40,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 from severian.application.anticipation import MAX_REMINDERS
 from severian.application.derivation import DerivationGateway
 from severian.application.eventtime import parse_time
+from severian.application.note_listing import InvalidCursorError, note_listing
 from severian.application.service import SEARCH_VIEWS, MemoryService
 from severian.domain.errors import ConflictError, NotFoundError
 from severian.domain.models import Scope, TaskNote
@@ -797,7 +798,9 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
                 "description": (
                     "Where you left off on a task, kept across chats and sessions. set: save the current state "
                     "of a task (replaces the previous note, which stays as history); get: read one task's "
-                    "latest state (include_history for earlier ones); list: all tracked tasks, newest first; "
+                    "latest state (include_history for earlier ones); list: the tracked tasks, newest first, 50 "
+                    "per page, each with its name, time and the first 200 characters (pass next_cursor as cursor "
+                    "for the next page; get returns a task's full text); "
                     "clear: stop tracking a task. Notes are working state, not facts: search never shows them."
                 ),
                 "parameters": schema(
@@ -807,6 +810,7 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
                         "state": {"type": "string", "minLength": 1, "maxLength": 20000},
                         "metadata": {"type": "object", "default": {}},
                         "include_history": {"type": "boolean", "default": False},
+                        "cursor": {"type": "string", "minLength": 1, "maxLength": 400},
                     },
                     ["action"],
                 ),
@@ -1017,15 +1021,23 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
     # -- internals --------------------------------------------------------
 
     def _task_progress(self, scope: Scope, arguments: dict[str, Any]) -> dict[str, Any]:
-        if set(arguments) - {*_SCOPE_DIMS, "action", "task", "state", "metadata", "include_history"}:
+        if set(arguments) - {*_SCOPE_DIMS, "action", "task", "state", "metadata", "include_history", "cursor"}:
             return {"error": "invalid arguments"}
         action = arguments.get("action")
         if action not in _TASK_ACTIONS:
             return {"error": "action must be one of set, get, list, clear"}
+        if "cursor" in arguments and action != "list":
+            return {"error": "invalid arguments"}
         if action in _TASK_WRITES and not self._writes_enabled:
             return {"error": "memory writes are disabled in this context"}
         if action == "list":
-            return {"tasks": [_note_entry(note) for note in self._service.list_task_notes(scope)]}
+            cursor = arguments.get("cursor")
+            if "cursor" in arguments and not isinstance(cursor, str):
+                return {"error": "invalid cursor"}
+            try:
+                return note_listing(self._service.list_task_notes(scope), cursor=cursor)
+            except InvalidCursorError:
+                return {"error": "invalid cursor"}
         task = arguments.get("task")
         if not isinstance(task, str) or not task.strip() or len(task) > 200:
             return {"error": "task must be a non-empty name (up to 200 characters)"}
