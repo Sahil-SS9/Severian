@@ -5,6 +5,8 @@ variables; see the Configuration table in the [README](README.md).
 
 ## [Unreleased]
 
+## [0.6.8] - 2026-12-11
+
 ### Upgrade notes
 - **The first start of 0.6.8 adds tables and indexes.** `initialize()` creates the empty `memory_sources` and
   `memory_sources_state` tables and the partial `ix_records_replaced_by_set` index. On SQLite this took 1.4 s on a
@@ -30,7 +32,7 @@ variables; see the Configuration table in the [README](README.md).
   requests from 16 callers (short, 8,000-character and 100-text rerank), the unchanged sidecar on an RTX 3090 ended at
   3,202 MiB and kept it; with a 2,000 MiB ceiling it peaked at and ended at 1,960 MiB, and 200 fixed texts gave
   vectors byte-identical to the live sidecar's. The ceiling counts allocator memory; `nvidia-smi` shows about 316 MiB
-  more for the CUDA context. A queued request holds one of the daemon's 16 connection slots, so with 16 simultaneous
+  more for the CUDA context. A queued request holds one of the daemon's connection slots (16 when this was measured; 64 since R-23), so with 16 simultaneous
   callers more requests are refused at the first attempt (324 of 2,000 against about 233 without a ceiling); with the
   client's normal three attempts 1,996 of 2,000 succeeded, against 1,998 without.
 - **`SEVERIAN_SIDECAR_MAX_TOKENS` bounds the tokens per encode in the sidecar.** Off by default (the model's own
