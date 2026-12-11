@@ -306,16 +306,36 @@ def _terminate_as_exit() -> Iterator[None]:
         signal.signal(signal.SIGTERM, previous)
 
 
+def default_scratch(purpose: str) -> Path:
+    """Where a cold store's private copy goes by default: the user's cache folder, never ``/tmp``.
+
+    B-5: the live store is over a gigabyte and ``/tmp`` is RAM on many machines.
+    """
+    base = os.environ.get("XDG_CACHE_HOME", "").strip()
+    folder = (Path(base) if base else Path.home() / ".cache") / "severian" / purpose
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return folder
+
+
 @contextmanager
 def readable_store(
     database: Path, fts: Path, vectors: Path, *, scratch: Path | None = None
 ) -> Iterator[tuple[list[Path], dict[str, Any]]]:
-    """The three store files as paths that are safe to open read-only, and a note of how they were read.
+    """The three store files as paths that are safe to open read-only, and a note of how they were read."""
+    with readable_files([database, fts, vectors], scratch=scratch, prefix="severian-doctor-") as readable:
+        yield readable
 
-    ``FileNotFoundError`` for a file that is not there. A private copy lives in a folder only this process can open
-    and is removed on every way out, including SIGTERM.
+
+@contextmanager
+def readable_files(
+    paths: list[Path], *, scratch: Path | None = None, prefix: str = "severian-read-"
+) -> Iterator[tuple[list[Path], dict[str, Any]]]:
+    """SQLite files as paths that are safe to open read-only, and a note of how they were read.
+
+    A WAL database with no ``-wal``/``-shm`` beside it (a cold store) is copied first, because a read-only open
+    creates the missing files. ``FileNotFoundError`` for a file that is not there. A private copy lives in a folder
+    only this process can open and is removed on every way out, including SIGTERM.
     """
-    paths = [database, fts, vectors]
     cold = [path for path in paths if _needs_private_copy(path)]
     if not cold:
         yield paths, {"mode": "in place", "why": "every WAL file is already open by a service or the store is not WAL"}
@@ -325,7 +345,7 @@ def readable_store(
     try:
         with _terminate_as_exit():
             try:
-                folder = Path(tempfile.mkdtemp(prefix="severian-doctor-", dir=scratch))
+                folder = Path(tempfile.mkdtemp(prefix=prefix, dir=scratch))
                 for number, path in enumerate(paths):
                     if path not in cold:
                         resolved.append(path)

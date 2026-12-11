@@ -6,6 +6,12 @@ variables; see the Configuration table in the [README](README.md).
 ## [Unreleased]
 
 ### Added
+- **`severian index-turns` builds the turn-to-memory index.** The command behind the neighbour fill's index (R-7) only
+  ran as `python -m severian.infrastructure.backfill_memory_sources`. It is now a subcommand: name the store with
+  `--storage FOLDER` or `--dsn DSN` (or `SEVERIAN_STORAGE` / `SEVERIAN_DSN`), dry run by default, `--apply` to write and
+  certify, `--rollback` to go back; one JSON object out, exit code 2 on a refusal. Its dry run on a cold SQLite store
+  (no `-wal`/`-shm` beside it) now reads a private copy in the user's cache folder, as `doctor` does, instead of
+  leaving two empty files next to the store.
 - **The embedding sidecar can hold a GPU memory ceiling (`SEVERIAN_SIDECAR_GPU_MIB`).** Up to 16 connections used to
   run model calls at the same time, and the CUDA allocator kept every buffer the largest call had grown. With the
   variable set, model calls (embedding and rerank) run one at a time in arrival order, and after any call that leaves

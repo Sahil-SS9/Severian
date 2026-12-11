@@ -1403,6 +1403,38 @@ def prune_index(
         raise typer.Exit(code=1)
 
 
+@cli.command("index-turns")
+def index_turns(
+    storage: Path | None = typer.Option(None, "--storage", help="A folder holding severian.db (SQLite)."),
+    dsn: str | None = typer.Option(None, "--dsn", help="A PostgreSQL DSN."),
+    apply: bool = typer.Option(False, "--apply", help="Write the missing links and certify the index."),
+    rollback: bool = typer.Option(False, "--rollback", help="Delete every link and the certificate (the way back)."),
+    scratch: Path | None = typer.Option(
+        None, "--scratch", help="Where a cold SQLite store's private copy is made (default: the user's cache folder)."
+    ),
+) -> None:
+    """Build the turn-to-memory index that the neighbour fill reads (R-7). A dry run unless --apply is given.
+
+    A store must be named, with --storage or --dsn (or SEVERIAN_STORAGE / SEVERIAN_DSN); this command never guesses
+    the live store. The dry run reads only and creates nothing, and says whether the index exists yet. --apply writes
+    the missing links and certifies the index, so the fill starts using it; --rollback deletes the links and the
+    certificate, and the fill goes back to its old read at once. Prints one JSON object. Exit code 2 on a refusal.
+    """
+    from severian.infrastructure.backfill_memory_sources import NoStore, named_store, run
+
+    if apply and rollback:
+        typer.echo("refusing: choose --apply or --rollback, not both", err=True)
+        raise typer.Exit(code=2)
+    mode = "rollback" if rollback else "apply" if apply else "dry-run"
+    try:
+        kind, target = named_store(str(storage) if storage else None, dsn)
+        result = run(kind, target, mode=mode, scratch=scratch)
+    except NoStore as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(code=2) from error
+    _emit({"format": "severian-index-turns-v1", "store": kind, **result})
+
+
 @cli.command("audit")
 def audit(
     database: Path = typer.Option(..., "--database"),
@@ -1467,14 +1499,10 @@ def doctor(
     nothing. Every check ends as ok, warn, fault or not_run, and a check that could not run (no sidecar configured, a
     store file missing) is never reported as a fault. Exit code 1 only when a fault is found.
     """
-    from severian.infrastructure.doctor import run_doctor
+    from severian.infrastructure.doctor import default_scratch, run_doctor
 
     if scratch is None:
-        # B-5: a cold store is copied before it is read, and the live store is over a gigabyte. `/tmp` is RAM on many
-        # machines, so the default is the user's cache folder.
-        base = os.environ.get("XDG_CACHE_HOME", "").strip()
-        scratch = (Path(base) if base else Path.home() / ".cache") / "severian" / "doctor"
-        scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
+        scratch = default_scratch("doctor")  # B-5: the user's cache folder, not the RAM-backed /tmp
     report = run_doctor(database, fts, vectors, socket_path=socket, scratch=scratch)
     _emit(report.to_dict())
     if not report.ok:
