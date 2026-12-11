@@ -96,7 +96,22 @@ def dead_letter_one_job(store: Store) -> None:
 # -- a healthy store ---------------------------------------------------------------------------
 
 
-def test_a_healthy_store_has_no_fault_and_says_what_it_could_not_check(store: Store) -> None:
+def _matching_versions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The installed package agrees with the plugin code, whatever the developer's environment has installed.
+
+    The real check reads the installed metadata, which lags the code until `uv sync` runs after a version bump; the
+    health tests must not depend on that (they failed on the 0.6.8 release commit for exactly this reason).
+    """
+    real = doctor._package_version
+    monkeypatch.setattr(
+        doctor, "_package_version", lambda name: doctor._plugin_version() if name == "severian" else real(name)
+    )
+
+
+def test_a_healthy_store_has_no_fault_and_says_what_it_could_not_check(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _matching_versions(monkeypatch)
     report = store.run()
     assert report.ok
     assert the(report, "jobs").status == OK and the(report, "index").status == OK and the(report, "store").status == OK
@@ -112,6 +127,12 @@ def test_versions_lists_every_part_it_can_see(store: Store) -> None:
     data = the(store.run(), "versions").data["parts"]
     assert {"severian", "hermes_plugin", "python", "sqlite", "sqlalchemy"} <= set(data)
     assert data["severian"] != "not installed" and data["sqlite"]
+
+
+def test_a_package_and_plugin_that_agree_are_ok(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    _matching_versions(monkeypatch)
+    check = the(store.run(), "versions")
+    assert check.status == OK, check.detail
 
 
 def test_a_package_and_plugin_that_disagree_are_a_warning(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
