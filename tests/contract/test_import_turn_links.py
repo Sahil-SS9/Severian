@@ -8,11 +8,13 @@ restore would silently thin the fill. Kensei's PoC, as a test, on both backends.
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import text
 
 from severian.domain.models import Collection, Memory, Observation, Scope
 from severian.infrastructure.postgresql import PostgreSQLBackend
@@ -27,10 +29,24 @@ def _sqlite(tmp_path: Path, name: str) -> SQLiteRepository:
     return repository
 
 
-def _postgres() -> PostgreSQLBackend:
-    repository = PostgreSQLBackend(dsn=PG_DSN)
+def _postgres(database: str | None = None) -> PostgreSQLBackend:
+    dsn = PG_DSN
+    if database is not None:
+        _ensure_pg_database(PG_DSN, database)
+        dsn = PG_DSN.rsplit("/", 1)[0] + f"/{database}"
+    repository = PostgreSQLBackend(dsn=dsn)
     repository.initialize()
     return repository
+
+
+def _ensure_pg_database(admin_dsn: str, name: str) -> None:
+    """A second database on the test server, created on demand (CI's service starts with one)."""
+    import psycopg
+    from psycopg import sql
+
+    with psycopg.connect(admin_dsn, autocommit=True) as conn:
+        if conn.execute("SELECT 1 FROM pg_database WHERE datname = %s", (name,)).fetchone() is None:
+            conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
 
 
 @pytest.fixture(params=["sqlite", "postgres"])
@@ -42,7 +58,13 @@ def backends(request: pytest.FixtureRequest, tmp_path: Path):
     if request.param == "postgres":
         if not PG_DSN:
             pytest.skip("SEVERIAN_PG_DSN not set; skipping the live PostgreSQL import test")
-        source, target = _postgres(), _postgres()
+        # Two databases: with one, the "target" already held everything the source wrote, so the import added
+        # nothing and the PostgreSQL half proved nothing (found 11/12). The target is reset for every test: the source
+        # is the shared test database, whose export carries other tests' records, and a target kept between tests or
+        # runs then conflicts with them ("import conflict for record c1"). Its name contains "test", which is what
+        # lets reset() run without SEVERIAN_PG_ALLOW_RESET.
+        source, target = _postgres(), _postgres("severian_test_import_target")
+        target.reset(acknowledge=True)
     else:
         source = _sqlite(tmp_path, "source.db")
         target = _sqlite(tmp_path, "target.db")
@@ -104,3 +126,34 @@ def test_a_revision_is_visible_to_the_turn_index(backends) -> None:
     )
     found = {item.id for item in target.memories_for_turns(scope, [turn.id])}
     assert revision.id in found, "the revision is invisible to the turn index"
+
+
+
+def _snapshot_of(store, document: dict, keep) -> str:
+    """The export document with only the records ``keep`` accepts, re-checksummed as an export would be."""
+    records = [record for record in document["records"] if keep(record)]
+    return json.dumps({**document, "records": records, "checksum": store.export_checksum(records)}, sort_keys=True)
+
+
+def test_a_snapshot_whose_memory_lacks_its_turn_is_refused_and_writes_no_link(backends) -> None:
+    """Every turn a restored memory names must be in the snapshot, even when the target already holds it.
+
+    That invariant is why the import links take each turn's conversation from the snapshot alone (the store-record
+    fallback LA-K13 added could never run and was removed on 11/12). Pinned here so a looser validator has to change
+    the link code with it.
+    """
+    source, target, scope = backends
+    source.create_collection(Collection(id=scope.collection_id, tenant_id=scope.tenant_id, name="restored"))
+    turn, memory = _conversation(source, scope, "restored")
+    document = json.loads(source.export_json())
+    target.import_json(_snapshot_of(target, document, lambda record: record["record_type"] != "memory"))
+
+    with pytest.raises(ValueError, match="source_observation_ids references a non-observation"):
+        target.import_json(_snapshot_of(target, document, lambda record: record["record_type"] == "memory"))
+
+    with target.engine.connect() as connection:
+        links = connection.execute(
+            text("SELECT COUNT(*) FROM memory_sources WHERE memory_id = :memory"), {"memory": memory.id}
+        ).scalar()
+    assert links == 0
+    assert memory.id not in {item.id for item in target.memories_for_turns(scope, [turn.id])}

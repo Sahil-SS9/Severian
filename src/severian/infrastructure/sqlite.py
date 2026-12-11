@@ -1023,9 +1023,9 @@ class SQLiteRepository(TaskNoteStore):
     ) -> None:
         """Write the turn links for every memory an import added, in the import's transaction (LA-K13).
 
-        The conversation of a turn comes from the imported observation when the snapshot carries it, and
-        from the store's own record otherwise, so a restore into a populated store lands with the same
-        ``source_session`` values a normal write would have given it.
+        The conversation of a turn comes from the imported observation. ``validate_snapshot`` refuses a snapshot
+        whose memory names a turn it does not carry, so every source is in ``incoming``; a restore into a populated
+        store therefore lands with the same ``source_session`` values a normal write would have given it.
         """
 
         def payload_of(item: dict[str, Any]) -> dict[str, Any]:
@@ -1044,23 +1044,6 @@ class SQLiteRepository(TaskNoteStore):
         imported = [
             item for item in incoming if item["record_type"] == "memory" and item["id"] not in existing
         ]
-        needed = sorted(
-            {
-                str(observation_id)
-                for item in imported
-                for observation_id in payload_of(item).get("source_observation_ids") or []
-            }
-            - set(sessions)
-        )
-        for start in range(0, len(needed), _GET_MANY_CHUNK):
-            chunk = needed[start : start + _GET_MANY_CHUNK]
-            for observation_id, payload in connection.execute(
-                select(records.c.id, records.c.payload).where(
-                    records.c.id.in_(chunk), records.c.record_type == "observation"
-                )
-            ).all():
-                record = payload if isinstance(payload, dict) else json.loads(payload)
-                sessions[str(observation_id)] = session_of(record or {})
         for item in imported:
             for observation_id in payload_of(item).get("source_observation_ids") or []:
                 connection.execute(

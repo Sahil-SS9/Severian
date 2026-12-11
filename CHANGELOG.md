@@ -200,6 +200,10 @@ variables; see the Configuration table in the [README](README.md).
   never fell back, leaving the imported (or revised) memory invisible to it. `severian import` is the
   restore path, so a restore would have silently thinned the fill. Both now write their links in their own
   transactions, on both backends, with the conversation taken from the imported observation or the store.
+  Follow-up (11/12): the import read each turn's conversation from the store when the snapshot lacked the turn, but
+  `validate_snapshot` already refuses such a snapshot, so that branch could never run; it is removed and the invariant
+  has its own test. The PostgreSQL half of these tests now restores into a second database; with one, the target
+  already held everything and the test passed without the fix.
 - **The backfill command refuses to guess the store, and its dry run writes nothing.** With
   `SEVERIAN_STORAGE` unset it opened `~/.hermes/severian`, created the folder if it was missing, and ran
   the schema DDL before it knew this was a dry run. It now requires an explicitly named store
