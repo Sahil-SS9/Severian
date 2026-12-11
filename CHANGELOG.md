@@ -46,6 +46,14 @@ variables; see the Configuration table in the [README](README.md).
 
 ### Fixed
 
+- **The turn index stays complete through dream merges, and building it no longer blocks writers.** Three findings
+  of the pre-push review. `add_memory_sources` (the dream merge folding a duplicate into its survivor) wrote no turn
+  links, so once the index was certified the survivor dropped out of the neighbour fill for the turns it gained; it
+  links them now, in the same transaction, on both backends. The backfill wrote every link in one transaction, which
+  held the SQLite write lock for about 42 s on 120k memories, past a live writer's 30 s timeout; it commits 500
+  memories at a time, and the certificate that switches the fill to the index is written alone, after the last
+  chunk. `initialize()` drops the full `ix_records_replaced_by` that branch builds created before the partial index.
+
 - **The vector stage no longer slows the rerank that follows it.** The cached matrix's product ran on OpenBLAS's
   thread pool, whose threads keep spinning after the product and took CPU from the embedding sidecar in the same
   recall: the rerank round trip rose from 1.0 s to 1.5 s per 20 queries with identical requests, and came back with one

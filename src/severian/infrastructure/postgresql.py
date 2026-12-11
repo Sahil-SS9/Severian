@@ -192,6 +192,8 @@ def recall_deadline_hook(
 
 # Most ids one batched memory read asks for at a time (R-8).
 _GET_MANY_CHUNK = 500
+# Memories per transaction when the turn index is backfilled (see sqlite.py; pre-push review, 11/12/2026).
+_BACKFILL_CHUNK = 500
 
 # R-7: the turn→memory index, the same table as SQLite. Additive and derived: every row is (a memory,
 # one of its source turns, that turn's conversation), written in the memory's own transaction and
@@ -1871,11 +1873,14 @@ class PostgreSQLBackend(TaskNoteStore):
         if not apply:
             return {"memories": len(memories), "links": len(wanted), "missing": len(missing), "written": 0}
         written = 0
+        pending = list({memory.id: memory for memory in missing.values()}.values())
+        for start in range(0, len(pending), _BACKFILL_CHUNK):
+            with self.engine.begin() as connection:
+                for memory in pending[start : start + _BACKFILL_CHUNK]:
+                    self._insert_source_rows(connection, memory)
+                    written += 1
+        # The certificate, alone and last: an interrupted apply leaves it absent (R-7; review, 11/12).
         with self.engine.begin() as connection:
-            for memory in {memory.id: memory for memory in missing.values()}.values():
-                self._insert_source_rows(connection, memory)
-                written += 1
-            # The completeness marker, in the same transaction as the last chunk (R-7).
             connection.execute(sa_text("DELETE FROM memory_sources_state"))
             connection.execute(
                 sa_text("INSERT INTO memory_sources_state (completed_at) VALUES (:at)"),
@@ -2526,6 +2531,11 @@ class PostgreSQLBackend(TaskNoteStore):
                     if result.rowcount == 1:
                         self._insert_audit_in_transaction(
                             connection, scope, "memory.sources_added", memory_id, {"added": added}
+                        )
+                        # R-7: the turns the survivor gained get their links in the same transaction, or a
+                        # certified index hides the survivor from the fill for those turns (review, 11/12).
+                        self._insert_source_rows(
+                            connection, memory.model_copy(update={"source_observation_ids": added})
                         )
             except IntegrityError:
                 raise ConflictError("an identical memory with these sources already exists") from None

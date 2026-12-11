@@ -109,6 +109,9 @@ Index(
 
 # Most ids one batched memory read asks for at a time (R-8): well inside every SQLite parameter limit.
 _GET_MANY_CHUNK = 500
+# Memories per transaction when the turn index is backfilled: one transaction for the whole store held the write
+# lock for about 42 s on 120k memories, past a live writer's 30 s busy timeout (pre-push review, 11/12/2026).
+_BACKFILL_CHUNK = 500
 
 # R-7: the turn→memory index. Additive and derived: every row is (a memory, one of its source turns,
 # that turn's conversation). Written in the same transaction as the memory; rebuildable by
@@ -141,6 +144,8 @@ _REPLACED_BY_INDEX = (
     "CREATE INDEX IF NOT EXISTS ix_records_replaced_by_set ON records "
     "(json_extract(payload, '$.replaced_by_id')) WHERE json_extract(payload, '$.replaced_by_id') IS NOT NULL"
 )
+# The full index the partial one replaces. No release ever shipped it; branch builds before 11/12/2026 did.
+_OLD_REPLACED_BY_INDEX_DROP = "DROP INDEX IF EXISTS ix_records_replaced_by"
 _MEMORY_SOURCES_MARKER_DDL = """
 CREATE TABLE IF NOT EXISTS memory_sources_state (
     completed_at TEXT NOT NULL
@@ -238,6 +243,7 @@ class SQLiteRepository(TaskNoteStore):
             connection.exec_driver_sql(_MEMORY_SOURCES_MARKER_DDL)
             for statement in _MEMORY_SOURCES_INDEXES:
                 connection.exec_driver_sql(statement)
+            connection.exec_driver_sql(_OLD_REPLACED_BY_INDEX_DROP)
             connection.exec_driver_sql(_REPLACED_BY_INDEX)
         # P2: dev store files were world-readable (default umask 0644).
         # Memory content is sensitive; restrict the canonical store and
@@ -1737,8 +1743,11 @@ class SQLiteRepository(TaskNoteStore):
     def backfill_memory_sources(self, *, apply: bool = False) -> dict[str, int]:
         """Create the missing turn→memory links for memories written before the table existed (R-7).
 
-        Idempotent: it writes only the (memory, turn) pairs the table does not already hold, in one
-        transaction per memory. A dry run (``apply=False``) reads and counts, and writes nothing.
+        Idempotent: it writes only the (memory, turn) pairs the table does not already hold, ``_BACKFILL_CHUNK``
+        memories per transaction, so a live writer never waits on one long write lock (one transaction for 120k
+        memories held it for about 42 s, past a writer's 30 s timeout). The certificate that switches the fill to
+        the index is written alone, after the last chunk: an interrupted apply leaves it absent and the fill keeps
+        its old read. A dry run (``apply=False``) reads and counts, and writes nothing.
         """
         with self.engine.connect() as connection:
             memories = [
@@ -1765,13 +1774,13 @@ class SQLiteRepository(TaskNoteStore):
         if not apply:
             return {"memories": len(memories), "links": len(wanted), "missing": len(missing), "written": 0}
         written = 0
+        pending = list({memory.id: memory for memory in missing.values()}.values())
+        for start in range(0, len(pending), _BACKFILL_CHUNK):
+            with self.engine.begin() as connection:
+                for memory in pending[start : start + _BACKFILL_CHUNK]:
+                    self._insert_source_rows(connection, memory)
+                    written += 1
         with self.engine.begin() as connection:
-            for memory in {memory.id: memory for memory in missing.values()}.values():
-                self._insert_source_rows(connection, memory)
-                written += 1
-            # The marker says "every memory that existed when this ran is linked". It is written in the
-            # same transaction as the last chunk, so an interrupted apply leaves it absent and the fill
-            # keeps using its old read (R-7).
             connection.execute(text("DELETE FROM memory_sources_state"))
             connection.execute(text("INSERT INTO memory_sources_state (completed_at) VALUES (:at)"),
                                {"at": datetime.now(UTC).isoformat()})
@@ -2425,6 +2434,11 @@ class SQLiteRepository(TaskNoteStore):
                     if result.rowcount == 1:
                         self._insert_audit_in_transaction(
                             connection, scope, "memory.sources_added", memory_id, {"added": added}
+                        )
+                        # R-7: the turns the survivor gained get their links in the same transaction, or a
+                        # certified index hides the survivor from the fill for those turns (review, 11/12).
+                        self._insert_source_rows(
+                            connection, memory.model_copy(update={"source_observation_ids": added})
                         )
             except IntegrityError:
                 raise ConflictError("an identical memory with these sources already exists") from None
