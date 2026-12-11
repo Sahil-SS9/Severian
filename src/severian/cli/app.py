@@ -1339,6 +1339,16 @@ def episode(
         bundle.close()
 
 
+def _audit_read(database: Path, fts: Path, vectors: Path) -> tuple[Any, dict[str, Any]]:
+    """``audit_store`` through ``readable_store``: a cold store is read from a private copy, so nothing is created
+    beside it (CP2B item 6). Returns the report and a note of how the files were read."""
+    from severian.infrastructure.audit import audit_store
+    from severian.infrastructure.doctor import default_scratch, readable_store
+
+    with readable_store(database, fts, vectors, scratch=default_scratch("audit")) as (paths, note):
+        return audit_store(*paths), note
+
+
 @cli.command("prune-index")
 def prune_index(
     database: Path = typer.Option(..., "--database"),
@@ -1358,20 +1368,21 @@ def prune_index(
     in the canonical store, and it looks every memory up again first so a row whose memory is active
     again is kept. Back up the index files first, as for any change to a live store.
 
-    The dry run reads the files through read-only connections and changes not one byte. Exit code 0 when
+    The dry run reads the files through read-only connections (a private copy when no service has the store open,
+    so nothing is created beside it) and changes not one byte. Exit code 0 when
     the run did what was asked; with --apply, 1 if any orphan row is left or a delete failed.
     """
-    from severian.infrastructure.audit import audit_store
     from severian.infrastructure.indexprune import apply_prune, plan_prune
 
     try:
-        before = audit_store(database, fts, vectors)
+        before, read = _audit_read(database, fts, vectors)
     except FileNotFoundError as error:
         raise typer.BadParameter(f"store file not found: {error}") from error
     plan = plan_prune(before)
     payload: dict[str, Any] = {
         "format": "severian-prune-index-v1",
         "mode": "apply" if apply else "dry-run",
+        "read": read,
         "orphans": {
             before.label(key): {index: len(ids) for index, ids in by_index.items()} for key, by_index in plan.items()
         },
@@ -1386,7 +1397,7 @@ def prune_index(
             outcome = apply_prune(bundle, plan)
         finally:
             bundle.close()
-        after = plan_prune(audit_store(database, fts, vectors))
+        after = plan_prune(_audit_read(database, fts, vectors)[0])
         payload["deleted"] = {"lexical": outcome["deleted_lexical"], "vector": outcome["deleted_vector"]}
         payload["skipped_active"] = outcome["skipped_active"]
         payload["errors"] = outcome["errors"]
@@ -1450,16 +1461,17 @@ def audit(
 
     Reports index counts against the store, missing or orphaned index rows, memories and relations
     that lost their source, stuck or dead-lettered jobs, and broken replacement chains. The report
-    is read through read-only connections, so a plain run changes nothing. Exit code 1 when
+    is read through read-only connections (a private copy when no service has the store open, so nothing is created
+    beside it), so a plain run changes nothing. Exit code 1 when
     anything is left to fix (after the repair, if one was run).
     """
-    from severian.infrastructure.audit import audit_store, repair_store
+    from severian.infrastructure.audit import repair_store
 
     try:
-        before = audit_store(database, fts, vectors)
+        before, read = _audit_read(database, fts, vectors)
     except FileNotFoundError as error:
         raise typer.BadParameter(f"store file not found: {error}") from error
-    payload: dict[str, Any] = {"format": "severian-audit-v1", "mode": "repair" if repair else "read-only"}
+    payload: dict[str, Any] = {"format": "severian-audit-v1", "mode": "repair" if repair else "read-only", "read": read}
     final = before
     if repair:
         bundle = build_default_service(database=database, fts=fts, vectors=vectors)
@@ -1467,7 +1479,7 @@ def audit(
             payload["repair"] = repair_store(bundle, before)
         finally:
             bundle.close()
-        final = audit_store(database, fts, vectors)
+        final = _audit_read(database, fts, vectors)[0]
         payload["before"] = before.to_dict()["findings_by_kind"]
     payload.update(final.to_dict())
     _emit(payload)

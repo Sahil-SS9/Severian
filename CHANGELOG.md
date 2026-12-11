@@ -46,6 +46,11 @@ variables; see the Configuration table in the [README](README.md).
 
 ### Fixed
 
+- **`severian audit` and the `prune-index` dry run leave nothing beside a cold store.** Both opened the files with
+  `mode=ro` directly; on a WAL store that no service has open, SQLite still creates `-wal` and `-shm` files on a
+  read-only open, so a read-only check left six files behind. They now read a private copy in that case (in the user's
+  cache folder), as `doctor` does, and the output's new `read` field says how the files were read.
+
 - **The turn-index dry run works against PostgreSQL with a plain `postgresql://` DSN.** It built its own engine from the
   DSN as given, which SQLAlchemy reads as the psycopg2 driver; Severian installs psycopg 3, so the dry run stopped with
   `No module named 'psycopg2'`. Both the backend and the dry run now go through one `psycopg_url()`. A new test
