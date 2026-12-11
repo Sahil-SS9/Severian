@@ -81,7 +81,9 @@ def test_audit_reads_an_open_store_in_place(tmp_path: Path) -> None:
     holders = [sqlite3.connect(path) for path in paths]  # a service holding every file open
     try:
         for holder in holders:
-            holder.execute("SELECT 1").fetchone()
+            # read the store itself: "SELECT 1" touches no page, and whether SQLite then creates -wal/-shm depends on
+            # its build (it did on this rig, not on GitHub's runner, CI run 48789412916)
+            holder.execute("SELECT count(*) FROM sqlite_master").fetchone()
         assert len(_sidecars(tmp_path)) == 6
         assert _invoke("audit", paths)["read"]["mode"] == "in place"  # type: ignore[index]
     finally:

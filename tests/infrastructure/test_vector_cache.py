@@ -55,6 +55,14 @@ def _memory(number: int, *, scope: Scope = SCOPE) -> Memory:
     )
 
 
+@pytest.fixture(autouse=True)
+def _python_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The cache serves the Python/NumPy scoring path. With the optional Rust backend selected (``auto`` picks it when
+    ``severian_native`` is installed, as in CI's native lane) a search reads its rows through ``_scope_rows`` instead,
+    so these read counts would be zero (CI run 48789412916). Pin the path under test."""
+    monkeypatch.setenv("SEVERIAN_VECTOR_BACKEND", "python")
+
+
 @pytest.fixture
 def index(tmp_path: Path) -> LocalVectorIndex:
     vector = LocalVectorIndex(tmp_path / "vectors.db", HashEmbedding(dimension=32))

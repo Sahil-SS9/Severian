@@ -126,8 +126,11 @@ def test_one_prefetch_reads_each_index_once_without_bootstrap_rows(tmp_path: Pat
     lexical = [sql for sql in fts_recorder.statements if "MATCH" in sql]
     # the candidate read is the one that pulls the vectors for the scope; the tie-break lookup by id and
     # the cheap existence probe are not candidate reads
+    # either backend's candidate read: the Python path's "SELECT memory_id, vector FROM" and the Rust path's
+    # "SELECT memory_id, vector, content FROM" (CI's native lane, run 48789412916)
     vector_reads = [
-        sql for sql in vector_recorder.statements if "SELECT memory_id, vector FROM memory_vectors" in sql
+        sql for sql in vector_recorder.statements
+        if "SELECT memory_id, vector" in sql and "FROM memory_vectors" in sql
     ]
     assert len(lexical) == 1, f"the lexical index was read {len(lexical)} times"
     assert len(vector_reads) == 1, f"the vector index was read {len(vector_reads)} times"

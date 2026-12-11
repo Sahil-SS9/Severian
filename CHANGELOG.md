@@ -5,6 +5,14 @@ variables; see the Configuration table in the [README](README.md).
 
 ## [Unreleased]
 
+### Fixed
+- **Three tests now pass in CI's native lane and on any SQLite build** (no package change: the 0.6.8 wheel holds no
+  tests). The vector-cache tests pin the Python backend they measure, the one-prefetch read count recognises the Rust
+  backend's candidate read too, and the open-store audit test reads the store before counting `-wal`/`-shm` files.
+- **Documented: the vector cache (`SEVERIAN_VECTOR_CACHE`) serves the Python/NumPy scoring path.** With the optional
+  Rust backend selected (`SEVERIAN_VECTOR_BACKEND=auto` picks it when `severian_native` is installed) a search reads
+  its scope's rows each time, as before 0.6.8.
+
 ## [0.6.8] - 2026-12-11
 
 ### Upgrade notes
