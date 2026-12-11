@@ -57,6 +57,10 @@ variables; see the Configuration table in the [README](README.md).
 
 ### Fixed
 
+- **`python -m severian.cli.app` runs without a RuntimeWarning.** `severian/cli/__init__.py` imported the CLI module
+  eagerly, so the worker's `python -m severian.cli.app` warned on every run that the module was already imported
+  (0.6.7 did the same). The package now resolves `cli` lazily; `from severian.cli import cli` and the console scripts
+  are unchanged.
 - **`index-turns` and `doctor` say whether the turn index is on.** After a rollback the dry run still said
   `"index_present": true`, which only means the tables exist, and nothing an operator runs said whether the index is
   certified, the switch that moves the neighbour fill onto it. Every `index-turns` result now carries `certified` (the
