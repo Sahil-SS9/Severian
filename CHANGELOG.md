@@ -5,6 +5,17 @@ variables; see the Configuration table in the [README](README.md).
 
 ## [Unreleased]
 
+### Upgrade notes
+- **The first start of 0.6.8 adds tables and indexes.** `initialize()` creates the empty `memory_sources` and
+  `memory_sources_state` tables and the partial `ix_records_replaced_by_set` index. On SQLite this took 1.4 s on a
+  350k-record store (a writer beside it waited 0.04 s). On PostgreSQL the replaced-by index is built with a plain
+  `CREATE INDEX`, which blocks writes to `records` while it builds: start the first 0.6.8 process in a quiet moment
+  on a large PostgreSQL store.
+- **The turn index is off until certified.** Nothing reads `memory_sources` until `severian index-turns --apply`
+  completes. Run it only after every process that writes memories runs 0.6.8 (bots, workers, the dream job, any MCP
+  server): an older writer adds memories without their links. The way back is `severian index-turns --rollback`, which
+  needs 0.6.8; after it the store can go back to 0.6.7 with no schema change.
+
 ### Added
 - **`severian index-turns` builds the turn-to-memory index.** The command behind the neighbour fill's index (R-7) only
   ran as `python -m severian.infrastructure.backfill_memory_sources`. It is now a subcommand: name the store with
