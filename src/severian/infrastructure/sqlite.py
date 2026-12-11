@@ -1385,6 +1385,11 @@ class SQLiteRepository(TaskNoteStore):
         return results
 
     @staticmethod
+    def _payload_text(key: str) -> Any:
+        """One top-level payload field as text, for a SELECT list."""
+        return func.json_extract(records.c.payload, f"$.{key}")
+
+    @staticmethod
     def _scope_columns() -> tuple[Any, ...]:
         return (records.c.tenant_id, records.c.profile_id, records.c.collection_id, records.c.agent_id,
                 records.c.session_id)

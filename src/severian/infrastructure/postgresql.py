@@ -250,6 +250,11 @@ def psycopg_url(dsn: str) -> str:
 class PostgreSQLBackend(TaskNoteStore):
     _records = records
 
+    @staticmethod
+    def _payload_text(key: str) -> Any:
+        """One top-level payload field as text, for a SELECT list."""
+        return records.c.payload[key].astext
+
     def __init__(self, *, dsn: str):
         if not dsn or not dsn.strip():
             raise ValueError("PostgreSQL backend requires a non-empty DSN")

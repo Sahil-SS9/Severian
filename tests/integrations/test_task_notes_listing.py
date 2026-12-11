@@ -277,3 +277,122 @@ def test_the_mcp_server_refuses_a_bad_cursor_and_advertises_the_argument(bundle:
     assert tools is not None
     (schema,) = [t for t in tools["result"]["tools"] if t["name"] == "severian_task_progress"]
     assert "cursor" in schema["inputSchema"]["properties"]
+
+
+# -- the store reads one page, not every note (B-6) --------------------------------------------
+
+
+def _count_full_reads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Count TaskNote.model_validate calls: one per note read in full."""
+    calls = [0]
+    real = TaskNote.model_validate.__func__  # type: ignore[attr-defined]
+
+    def counting(cls: type[TaskNote], *args: Any, **kwargs: Any) -> TaskNote:
+        calls[0] += 1
+        return real(cls, *args, **kwargs)  # type: ignore[no-any-return]
+
+    monkeypatch.setattr(TaskNote, "model_validate", classmethod(counting))
+    return calls
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+def test_a_page_reads_only_its_own_notes_in_full(
+    backend: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B-6: listing 120 notes reads at most one page of them in full, whatever the store holds."""
+    built = _store_bundle(backend, tmp_path)
+    try:
+        scope = _fresh_scope()
+        for n in range(120):
+            built.service.set_task_note(scope, f"task-{n:03d}", "s" * 3000)
+        calls = _count_full_reads(monkeypatch)
+        page = built.service.task_note_page(scope)
+        assert len(page["tasks"]) == LIST_PAGE_SIZE and page["total"] == 120
+        assert calls[0] <= LIST_PAGE_SIZE, f"{calls[0]} notes were read in full for one page"
+    finally:
+        built.close()
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+def test_the_store_page_matches_the_in_memory_page_including_ties(backend: str, tmp_path: Path) -> None:
+    """Same notes, same pages: the store's paging agrees with ``note_listing`` on every page, ties included."""
+    built = _store_bundle(backend, tmp_path)
+    try:
+        scope = _fresh_scope()
+        repository = built.service._repository  # noqa: SLF001 - the test seeds exact timestamps
+        for n in range(130):
+            stamp = START + timedelta(seconds=n // 3)  # three notes share each second
+            repository.set_task_note(scope, f"t-{(n * 37) % 130:03d}", f"state {n}", {})
+            _set_created_at(built, scope, f"t-{(n * 37) % 130:03d}", stamp)
+        notes = built.service.list_task_notes(scope)
+        cursor_mem: str | None = None
+        cursor_store: str | None = None
+        for _ in range(10):
+            in_memory = note_listing(notes, cursor=cursor_mem)
+            from_store = built.service.task_note_page(scope, cursor=cursor_store)
+            assert from_store == in_memory
+            cursor_mem, cursor_store = in_memory["next_cursor"], from_store["next_cursor"]
+            if cursor_mem is None:
+                break
+        assert cursor_mem is None and cursor_store is None
+    finally:
+        built.close()
+
+
+def _fresh_scope() -> Scope:
+    from uuid import uuid4
+
+    return Scope(**{**SCOPE_ARGS, "tenant_id": f"t-b6-{uuid4().hex[:8]}"})
+
+
+def _store_bundle(backend: str, tmp_path: Path) -> ServiceBundle:
+    import os
+
+    if backend == "postgres":
+        dsn = os.environ.get("SEVERIAN_PG_DSN", "")
+        if not dsn:
+            pytest.skip("SEVERIAN_PG_DSN not set")
+        return build_bundle(backend="postgresql", dsn=dsn)
+    return build_bundle(database=tmp_path / "s.db", fts=tmp_path / "s.fts", vectors=tmp_path / "s.vec")
+
+
+def _set_created_at(built: ServiceBundle, scope: Scope, task: str, stamp: datetime) -> None:
+    """Pin a current note's time (the store stamps notes with the clock)."""
+    from sqlalchemy import update
+
+    repository = built.service._repository  # noqa: SLF001
+    table = repository._records  # noqa: SLF001
+    with repository.engine.begin() as connection:
+        row = repository._current_note_row(connection, scope, task)  # noqa: SLF001
+        payload = dict(row.payload)
+        payload["created_at"] = stamp.isoformat()
+        connection.execute(update(table).where(table.c.id == row.id).values(payload=payload))
+
+
+def test_a_note_stored_with_a_numeric_time_still_lists(tmp_path: Path) -> None:
+    """``task_note_positions`` read times with ``fromisoformat``, which refuses the epoch number the TaskNote model
+    accepts, so ``list`` failed on such a note (fix re-review, 11/12). It now reads the time as the model does."""
+    from sqlalchemy import update
+
+    from severian.application.note_listing import note_page
+    from severian.domain.models import Collection
+    from severian.infrastructure.sqlite import SQLiteRepository
+
+    numeric_scope = Scope(tenant_id="t1", profile_id="p1", collection_id="c1", agent_id="a1", session_id="s1")
+    repository = SQLiteRepository(tmp_path / "s.db")
+    repository.initialize()
+    repository.create_collection(Collection(id="c1", tenant_id="t1", name="Primary"))
+    for name in ("a", "b", "c"):
+        repository.set_task_note(numeric_scope, name, f"state {name}", {})
+    stamp = datetime(2026, 12, 1, 12, 0, tzinfo=UTC).timestamp()
+    with repository.engine.begin() as connection:
+        row = repository._current_note_row(connection, numeric_scope, "b")  # noqa: SLF001
+        payload = dict(row.payload)
+        payload["created_at"] = stamp  # an epoch number, which the TaskNote model accepts
+        table = repository._records  # noqa: SLF001
+        connection.execute(update(table).where(table.c.id == row.id).values(payload=payload))
+
+    page = note_page(repository, numeric_scope)
+
+    assert page == note_listing(repository.list_task_notes(numeric_scope))
+    assert [entry["task"] for entry in page["tasks"]] == ["c", "a", "b"]

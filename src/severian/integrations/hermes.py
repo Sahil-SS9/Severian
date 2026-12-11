@@ -40,7 +40,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 from severian.application.anticipation import MAX_REMINDERS
 from severian.application.derivation import DerivationGateway
 from severian.application.eventtime import parse_time
-from severian.application.note_listing import InvalidCursorError, note_listing
+from severian.application.note_listing import InvalidCursorError
 from severian.application.retrieval import RecallClock, query_vectors_cached, recall_clock
 from severian.application.service import SEARCH_VIEWS, MemoryService
 from severian.domain.errors import ConflictError, NotFoundError
@@ -1078,7 +1078,7 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
             if "cursor" in arguments and not isinstance(cursor, str):
                 return {"error": "invalid cursor"}
             try:
-                return note_listing(self._service.list_task_notes(scope), cursor=cursor)
+                return self._service.task_note_page(scope, cursor=cursor)
             except InvalidCursorError:
                 return {"error": "invalid cursor"}
         task = arguments.get("task")

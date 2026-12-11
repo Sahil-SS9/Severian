@@ -625,3 +625,19 @@ class TaskNoteRepository(Protocol):
     def get_task_note(self, scope: Scope, task: str) -> tuple[TaskNote | None, list[TaskNote]]: ...
     def list_task_notes(self, scope: Scope) -> list[TaskNote]: ...
     def clear_task_note(self, scope: Scope, task: str) -> bool: ...
+
+
+@runtime_checkable
+class TaskNotePages(Protocol):
+    """Optional capability: page task notes without reading every note in full (B-6).
+
+    A backend without it still pages correctly, from ``list_task_notes``.
+    """
+
+    def task_note_positions(self, scope: Scope) -> list[tuple[str, str, datetime]]:
+        """(note id, task, time set) for every current note in scope, in no particular order."""
+        ...
+
+    def task_notes_by_id(self, scope: Scope, note_ids: Sequence[str]) -> list[TaskNote]:
+        """The current notes with these ids in scope, in no particular order."""
+        ...

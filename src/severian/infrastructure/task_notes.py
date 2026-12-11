@@ -8,8 +8,11 @@ transaction.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 
+from pydantic import TypeAdapter
 from sqlalchemy import Table, select, update
 from sqlalchemy.exc import IntegrityError
 
@@ -17,11 +20,15 @@ from severian.domain.errors import ConflictError
 from severian.domain.models import Scope, TaskNote, now
 
 KIND = "task_note"
+# A note's time read the way the TaskNote model reads it (ISO text or an epoch number), so the page order and the
+# full note never disagree about a stored value (fix re-review, 11/12/2026).
+_TIME = TypeAdapter(datetime)
 CURRENT, REPLACED, CLEARED = "current", "replaced", "cleared"
 
 
 class TaskNoteStore:
-    """Mixin: needs ``engine``, ``_record_values``, ``_identity``, ``_scope_predicates``, ``_require_scope``."""
+    """Mixin: needs ``engine``, ``_record_values``, ``_identity``, ``_scope_predicates``, ``_require_scope`` and
+    ``_payload_text`` (one payload field as text, per backend)."""
 
     _records: Table
     engine: Any
@@ -96,6 +103,43 @@ class TaskNoteStore:
                 )
             ).scalars().all()
         return sorted((TaskNote.model_validate(r) for r in rows), key=lambda n: n.created_at, reverse=True)
+
+    def task_note_positions(self, scope: Scope) -> list[tuple[str, str, datetime]]:
+        """(note id, task, time set) for every current note in scope: what a page needs to order them (B-6)."""
+        self._require_scope(scope)  # type: ignore[attr-defined]
+        table = self._records
+        with self.engine.connect() as connection:
+            rows = connection.execute(
+                select(
+                    table.c.id,
+                    self._payload_text("task"),  # type: ignore[attr-defined]
+                    self._payload_text("created_at"),  # type: ignore[attr-defined]
+                ).where(
+                    table.c.record_type == KIND,
+                    *self._scope_predicates(scope),  # type: ignore[attr-defined]
+                    table.c.status == CURRENT,
+                )
+            ).all()
+        return [
+            (str(note_id), str(task), _TIME.validate_python(created_at)) for note_id, task, created_at in rows
+        ]
+
+    def task_notes_by_id(self, scope: Scope, note_ids: Sequence[str]) -> list[TaskNote]:
+        """The current notes with these ids in scope: the only notes a page reads in full."""
+        self._require_scope(scope)  # type: ignore[attr-defined]
+        if not note_ids:
+            return []
+        table = self._records
+        with self.engine.connect() as connection:
+            rows = connection.execute(
+                select(table.c.payload).where(
+                    table.c.id.in_(list(note_ids)),
+                    table.c.record_type == KIND,
+                    *self._scope_predicates(scope),  # type: ignore[attr-defined]
+                    table.c.status == CURRENT,
+                )
+            ).scalars().all()
+        return [TaskNote.model_validate(row) for row in rows]
 
     def clear_task_note(self, scope: Scope, task: str) -> bool:
         self._require_scope(scope)  # type: ignore[attr-defined]

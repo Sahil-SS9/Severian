@@ -43,7 +43,8 @@ from severian.application.message_units import (
     order_unit_hits,
     prefer_message_units,
 )
-from severian.application.ports import CanonicalRepository, LexicalIndex, TaskNoteRepository
+from severian.application.note_listing import note_listing, note_page
+from severian.application.ports import CanonicalRepository, LexicalIndex, TaskNotePages, TaskNoteRepository
 from severian.application.projections import ProjectionCoordinator
 from severian.application.purge import PurgePlan, PurgeReport
 from severian.application.replytrim import reply_trim_enabled
@@ -465,6 +466,13 @@ class MemoryService:
 
     def list_task_notes(self, scope: Scope) -> list[TaskNote]:
         return self._task_notes().list_task_notes(scope)
+
+    def task_note_page(self, scope: Scope, cursor: str | None = None) -> dict[str, Any]:
+        """One page of ``list`` (see ``note_listing``). Raises ``InvalidCursorError`` for a cursor it never gave out."""
+        repository = self._task_notes()
+        if isinstance(repository, TaskNotePages):
+            return note_page(repository, scope, cursor=cursor)
+        return note_listing(repository.list_task_notes(scope), cursor=cursor)
 
     def clear_task_note(self, scope: Scope, task: str) -> bool:
         return self._task_notes().clear_task_note(scope, task)

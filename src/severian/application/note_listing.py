@@ -7,6 +7,10 @@ characters of entries (names can be long), so a page stays under 20,000 characte
 ``next_cursor`` names where the next page starts; it is a position in the newest-first order (time, then name), so a
 note set while paging cannot make a page repeat or skip one. The full text comes only from ``get``. Nothing here
 changes a note.
+
+``note_page`` pages a store that can list positions (B-6): it reads every current note's name and time, but only the
+page's own notes in full, so a page costs the same whatever the notes hold. ``note_listing`` pages notes already in
+memory. Both give the same pages.
 """
 
 from __future__ import annotations
@@ -14,10 +18,13 @@ from __future__ import annotations
 import base64
 import binascii
 import json
-from collections.abc import Sequence
-from typing import Any
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, Any
 
-from severian.domain.models import TaskNote
+from severian.domain.models import Scope, TaskNote
+
+if TYPE_CHECKING:
+    from severian.application.ports import TaskNotePages
 
 LIST_PAGE_SIZE = 50
 LIST_PREVIEW_CHARS = 200
@@ -73,26 +80,53 @@ def note_listing(notes: Sequence[TaskNote], *, cursor: str | None = None) -> dic
 
     Raises ``InvalidCursorError`` for a cursor this listing did not produce.
     """
-    ordered = sorted(notes, key=_position)
+    by_key = {str(index): note for index, note in enumerate(notes)}
+    positions = [(_position(note), key) for key, note in by_key.items()]
+    return _paged(positions, lambda keys: {key: by_key[key] for key in keys}, cursor=cursor, total=len(notes))
+
+
+def note_page(store: TaskNotePages, scope: Scope, *, cursor: str | None = None) -> dict[str, Any]:
+    """One page of the scope's current notes from ``store``, reading only the page's notes in full (B-6)."""
+    positions = [
+        ((-created_at.timestamp(), task), note_id) for note_id, task, created_at in store.task_note_positions(scope)
+    ]
+
+    def fetch(keys: list[str]) -> dict[str, TaskNote]:
+        found = {note.id: note for note in store.task_notes_by_id(scope, keys)}
+        return {key: found[key] for key in keys}
+
+    return _paged(positions, fetch, cursor=cursor, total=len(positions))
+
+
+def _paged(
+    positions: list[tuple[tuple[float, str], str]],
+    fetch: Callable[[list[str]], dict[str, TaskNote]],
+    *,
+    cursor: str | None,
+    total: int,
+) -> dict[str, Any]:
+    ordered = sorted(positions, key=lambda item: item[0])  # stable: equal positions keep their given order
     if cursor is not None:
         after = _decode(cursor)
-        ordered = [note for note in ordered if _position(note) > after]
+        ordered = [item for item in ordered if item[0] > after]
+    candidates = ordered[:LIST_PAGE_SIZE]
+    notes = fetch([key for _, key in candidates])
     page: list[dict[str, Any]] = []
     used = 0
-    last: TaskNote | None = None
-    for note in ordered:
-        entry = _entry(note)
+    last: tuple[float, str] | None = None
+    for position, key in candidates:
+        entry = _entry(notes[key])
         size = len(json.dumps(entry))
-        if page and (len(page) >= LIST_PAGE_SIZE or used + size > LIST_PAGE_CHAR_BUDGET):
+        if page and used + size > LIST_PAGE_CHAR_BUDGET:
             break
         page.append(entry)
         used += size
-        last = note
+        last = position
     more = len(page) < len(ordered)
     return {
         "tasks": page,
-        "next_cursor": _encode(_position(last)) if more and last is not None else None,
-        "total": len(notes),
+        "next_cursor": _encode(last) if more and last is not None else None,
+        "total": total,
     }
 
 
@@ -102,4 +136,5 @@ __all__ = [
     "LIST_PREVIEW_CHARS",
     "InvalidCursorError",
     "note_listing",
+    "note_page",
 ]

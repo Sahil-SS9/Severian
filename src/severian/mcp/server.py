@@ -31,7 +31,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from severian.application.derivation import DerivationGateway
-from severian.application.note_listing import InvalidCursorError, note_listing
+from severian.application.note_listing import InvalidCursorError
 from severian.application.service import MemoryService
 from severian.domain.errors import ConflictError, NotFoundError
 from severian.domain.models import Scope
@@ -767,7 +767,7 @@ class SeverianMCPServer:
             return _result(_text_content(_safe_json({"error": "invalid arguments"}), is_error=True), request_id)
         if action == "list":
             try:
-                page = note_listing(self._service.list_task_notes(scope), cursor=args.cursor)
+                page = self._service.task_note_page(scope, cursor=args.cursor)
             except InvalidCursorError:
                 return _result(_text_content(_safe_json({"error": "invalid cursor"}), is_error=True), request_id)
             return _result(_text_content(_safe_json(page)), request_id)
