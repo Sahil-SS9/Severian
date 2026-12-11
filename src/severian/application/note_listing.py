@@ -86,14 +86,18 @@ def note_listing(notes: Sequence[TaskNote], *, cursor: str | None = None) -> dic
 
 
 def note_page(store: TaskNotePages, scope: Scope, *, cursor: str | None = None) -> dict[str, Any]:
-    """One page of the scope's current notes from ``store``, reading only the page's notes in full (B-6)."""
+    """One page of the scope's current notes from ``store``, reading only the page's notes in full (B-6).
+
+    The positions and the page's notes are two reads. A note set again or cleared in between is no longer current
+    under the id that was read: it is left out of this page (a replaced note now sits at a newer position, so it is
+    listed from the top next time, never twice), and the page goes on to the next notes in order.
+    """
     positions = [
         ((-created_at.timestamp(), task), note_id) for note_id, task, created_at in store.task_note_positions(scope)
     ]
 
     def fetch(keys: list[str]) -> dict[str, TaskNote]:
-        found = {note.id: note for note in store.task_notes_by_id(scope, keys)}
-        return {key: found[key] for key in keys}
+        return {note.id: note for note in store.task_notes_by_id(scope, keys)}
 
     return _paged(positions, fetch, cursor=cursor, total=len(positions))
 
@@ -105,24 +109,32 @@ def _paged(
     cursor: str | None,
     total: int,
 ) -> dict[str, Any]:
+    """The page after ``cursor``. ``fetch`` may leave out a key whose note changed since ``positions`` was read."""
     ordered = sorted(positions, key=lambda item: item[0])  # stable: equal positions keep their given order
     if cursor is not None:
         after = _decode(cursor)
         ordered = [item for item in ordered if item[0] > after]
-    candidates = ordered[:LIST_PAGE_SIZE]
-    notes = fetch([key for _, key in candidates])
     page: list[dict[str, Any]] = []
     used = 0
     last: tuple[float, str] | None = None
-    for position, key in candidates:
-        entry = _entry(notes[key])
-        size = len(json.dumps(entry))
-        if page and used + size > LIST_PAGE_CHAR_BUDGET:
-            break
-        page.append(entry)
-        used += size
-        last = position
-    more = len(page) < len(ordered)
+    taken = 0  # how many of ``ordered`` this page has used up, listed or left out
+    full = False
+    while not full and len(page) < LIST_PAGE_SIZE and taken < len(ordered):
+        candidates = ordered[taken : taken + LIST_PAGE_SIZE - len(page)]
+        notes = fetch([key for _, key in candidates])
+        for position, key in candidates:
+            note = notes.get(key)
+            if note is not None:
+                entry = _entry(note)
+                size = len(json.dumps(entry))
+                if page and used + size > LIST_PAGE_CHAR_BUDGET:
+                    full = True
+                    break
+                page.append(entry)
+                used += size
+            last = position
+            taken += 1
+    more = taken < len(ordered)
     return {
         "tasks": page,
         "next_cursor": _encode(last) if more and last is not None else None,

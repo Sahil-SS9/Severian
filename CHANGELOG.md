@@ -101,6 +101,9 @@ variables; see the Configuration table in the [README](README.md).
   Follow-up (B-6, 11/12): a page now reads only its own notes in full. The store lists each current note's name and
   time, and fetches the full text for the page alone: 50 notes read for a page of 120, not 120. The pages are the
   same as before, ties included; a backend without the new optional capability still pages from the full list.
+  A note set again or cleared between the two reads made the page raise `KeyError` and the tool call fail (pre-push
+  review); the page now leaves that note out and goes on to the next ones, as a single read taken a moment later
+  would.
 - **Closing two providers at once no longer fails.** `SeverianMemoryProvider.shutdown` found its bundle in the shared
   list of bundles by position, closed it, and then deleted that position; two providers closed from two threads could
   each delete a position the other had already shifted (an `IndexError`, or the wrong bundle forgotten). The bundle is
