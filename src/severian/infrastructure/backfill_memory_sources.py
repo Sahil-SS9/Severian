@@ -20,6 +20,13 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import create_engine
+from sqlalchemy import text as sa_text
+
+from severian.infrastructure.doctor import default_scratch, readable_files
+from severian.infrastructure.postgresql import PostgreSQLBackend, psycopg_url
+from severian.infrastructure.sqlite import SQLiteRepository
+
 
 class NoStore(Exception):
     """No store was named, or the named store is not there."""
@@ -63,8 +70,6 @@ def sqlite_dry_run(folder: str, *, scratch: Path | None = None) -> dict[str, Any
     A cold WAL store is read from a private copy in ``scratch`` (default: the user's cache folder), so nothing is
     created beside it. The result's ``read`` says which way it was read.
     """
-    from severian.infrastructure.doctor import default_scratch, readable_files
-
     path = Path(folder) / "severian.db"
     if not path.exists():
         raise NoStore(f"no store at {path}")
@@ -108,11 +113,6 @@ def _sqlite_counts(path: Path) -> dict[str, Any]:
 
 def postgres_dry_run(dsn: str) -> dict[str, Any]:
     """Counts from SELECTs only: no DDL, no writes."""
-    from sqlalchemy import create_engine
-    from sqlalchemy import text as sa_text
-
-    from severian.infrastructure.postgresql import psycopg_url
-
     engine = create_engine(psycopg_url(dsn))
     try:
         with engine.connect() as connection:
@@ -156,13 +156,9 @@ def postgres_dry_run(dsn: str) -> dict[str, Any]:
 def writable_repository(kind: str, target: str) -> Any:
     """A writable repository for --apply and --rollback: the only paths allowed to create tables."""
     if kind == "postgresql":
-        from severian.infrastructure.postgresql import PostgreSQLBackend
-
         backend = PostgreSQLBackend(dsn=target)
         backend.initialize()
         return backend
-    from severian.infrastructure.sqlite import SQLiteRepository
-
     folder = Path(target)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     repository = SQLiteRepository(folder / "severian.db")
