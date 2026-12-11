@@ -225,3 +225,48 @@ def test_a_failed_bulk_upsert_rolls_back(tmp_path: Path) -> None:
     rows = index.connection.execute("SELECT count(*) FROM memory_vectors").fetchone()[0]
     assert rows == 1, f"the failed batch left {rows - 1} row(s) behind for the next write to commit"
     index.close()
+
+
+def test_a_cached_search_does_not_revalidate_the_whole_matrix(
+    index: LocalVectorIndex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The matrix is checked for non-finite values once, when it is built, not on every search.
+
+    The check reads every element: about 15 ms a search on the live scope (97,730 x 384), for a matrix that cannot
+    change while it is cached.
+    """
+    import numpy as np
+
+    index.search(SCOPE, "alpha beta", limit=5)  # builds and caches the matrix
+    checked: list[int] = []
+    real = np.isfinite
+
+    def counting(value: Any, *args: Any, **kwargs: Any) -> Any:
+        checked.append(int(np.size(value)))
+        return real(value, *args, **kwargs)
+
+    monkeypatch.setattr(np, "isfinite", counting)
+    assert index.search(SCOPE, "alpha gamma", limit=5)
+    whole = 20 * 32
+    assert whole not in checked, f"a cached search re-checked the whole {whole}-value matrix"
+
+
+def test_a_non_finite_stored_vector_is_still_refused(tmp_path: Path) -> None:
+    """Moving the check to build time must keep the refusal: a stored NaN raises, cached or not."""
+    import struct
+
+    from severian.infrastructure.vector import VectorFormatError
+
+    vector = LocalVectorIndex(tmp_path / "vectors.db", HashEmbedding(dimension=32))
+    try:
+        for number in range(5):
+            vector.upsert(_memory(number))
+        blob = struct.pack("<32f", *([float("nan")] + [0.0] * 31))
+        vector.connection.execute("UPDATE memory_vectors SET vector = ? WHERE rowid = 1", (blob,))
+        vector.connection.commit()
+        with pytest.raises(VectorFormatError):
+            vector.search(SCOPE, "alpha", limit=3)
+        with pytest.raises(VectorFormatError):
+            vector.search(SCOPE, "alpha", limit=3)
+    finally:
+        vector.close()

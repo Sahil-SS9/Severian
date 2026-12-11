@@ -621,15 +621,16 @@ class LocalVectorIndex:
                 self._cache_matrix(scope_key, stamp, memory_ids, matrix32, row_norm)
         dim = self.embedding.dimension
         n = len(memory_ids)
-        if not bool(np.isfinite(matrix32).all()):
-            raise VectorFormatError("vector blob contains non-finite components")
         # Scores in float32 straight from the stored matrix: no float64 copy of the whole scope (a
         # 245 MB copy plus page faults cost seconds at 80k rows). The error bound below covers the
-        # float32 query cut and float32 accumulation: |approx - exact| <= (dim + 2) * 2^-24 *
+        # float32 query cut and float32 accumulation in any order: |approx - exact| <= (dim + 2) * 2^-24 *
         # sum(|q_i * v_i|) <= (dim + 2) * 2^-24 * ||q|| * ||v|| (Cauchy-Schwarz), doubled for margin.
+        # einsum, not `@`: `@` runs on OpenBLAS's thread pool, whose threads keep spinning after the product and
+        # took CPU from the embedding sidecar in the same recall (the rerank round trip went from 1.0 s to 1.5 s per
+        # 20 queries; with one BLAS thread it came back). einsum is one thread: 7.7 ms against 5.7 ms at 97,730 rows.
         with np.errstate(over="ignore", invalid="ignore"):
             query32 = np.asarray(query_vector, dtype=np.float32)
-            scores = matrix32 @ query32
+            scores = np.einsum("ij,j->i", matrix32, query32)
         query_norm = math.sqrt(math.fsum(value * value for value in query_vector))
         if not (bool(np.isfinite(scores).all()) and math.isfinite(row_norm) and math.isfinite(query_norm)):
             return self._search_python(self._scope_rows(scope), query_vector, limit=limit)
@@ -658,11 +659,13 @@ class LocalVectorIndex:
             if len(blob) != width:
                 _unpack_vector(blob, dim)  # raises the reference VectorFormatError
         matrix = np.frombuffer(b"".join(row[1] for row in rows), dtype="<f4").reshape(len(rows), dim)
-        import numpy as _np
-
+        # Checked once, here: a cached matrix cannot change, and the check reads every element (about 15 ms a
+        # search on the live scope when it ran on every search).
+        if not bool(np.isfinite(matrix).all()):
+            raise VectorFormatError("vector blob contains non-finite components")
         # The largest row norm bounds the float32 error (see the docstring). It is a property of the
         # stored rows, so it is computed once with the matrix and cached beside it (R-6).
-        row_norm = float(_np.sqrt(_np.max(_np.einsum("ij,ij->i", matrix, matrix, dtype=_np.float64))))
+        row_norm = float(np.sqrt(np.max(np.einsum("ij,ij->i", matrix, matrix, dtype=np.float64))))
         return [str(row[0]) for row in rows], matrix, row_norm
 
     def _cache_matrix(

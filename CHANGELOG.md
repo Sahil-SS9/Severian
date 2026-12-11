@@ -46,6 +46,13 @@ variables; see the Configuration table in the [README](README.md).
 
 ### Fixed
 
+- **The vector stage no longer slows the rerank that follows it.** The cached matrix's product ran on OpenBLAS's
+  thread pool, whose threads keep spinning after the product and took CPU from the embedding sidecar in the same
+  recall: the rerank round trip rose from 1.0 s to 1.5 s per 20 queries with identical requests, and came back with one
+  BLAS thread. The product is now a one-thread `einsum` (7.7 ms against 5.7 ms at 97,730 rows), and the non-finite
+  check runs once when the matrix is built instead of on every search (about 15 ms each). On the q20 set: rerank
+  0.99 s against 1.02 s at v0.6.7, vector stage 1.23 s down to 0.75 s.
+
 - **`severian audit` and the `prune-index` dry run leave nothing beside a cold store.** Both opened the files with
   `mode=ro` directly; on a WAL store that no service has open, SQLite still creates `-wal` and `-shm` files on a
   read-only open, so a read-only check left six files behind. They now read a private copy in that case (in the user's
