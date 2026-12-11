@@ -61,7 +61,7 @@ def test_audit_on_a_cold_store_leaves_no_files_and_changes_nothing(tmp_path: Pat
     payload = _invoke("audit", paths)
     assert _sidecars(tmp_path) == [], "audit left -wal/-shm files beside a cold store"
     assert _digests(paths) == before
-    assert payload["read"] == {"mode": "private copy", "files_copied": 3,
+    assert payload["read"] == {"mode": "private copy", "files_copied": 3, "attempts": 1,
                                "why": "a WAL file with no -wal/-shm open: a direct read-only open would create them"}
 
 

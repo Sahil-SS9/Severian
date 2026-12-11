@@ -309,32 +309,80 @@ def _terminate_as_exit() -> Iterator[None]:
 def default_scratch(purpose: str) -> Path:
     """Where a cold store's private copy goes by default: the user's cache folder, never ``/tmp``.
 
-    B-5: the live store is over a gigabyte and ``/tmp`` is RAM on many machines.
+    B-5: the live store is over a gigabyte and ``/tmp`` is RAM on many machines. The folder is created only when a
+    copy is actually made (``readable_files`` with ``create_scratch``), so a read that needs no copy works under a
+    read-only home.
     """
     base = os.environ.get("XDG_CACHE_HOME", "").strip()
-    folder = (Path(base) if base else Path.home() / ".cache") / "severian" / purpose
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return folder
+    return (Path(base) if base else Path.home() / ".cache") / "severian" / purpose
+
+
+class PrivateCopyError(OSError):
+    """A cold store's private copy could not be made, and the caller may not read it in place."""
+
+
+_COPY_ATTEMPTS = 3
+
+
+def _signature(path: Path) -> tuple[tuple[int, int], ...]:
+    """Size and modification time of a database file and its ``-wal``: what a writer arriving would change."""
+    found = []
+    for candidate in (path, _sidecar(path, "-wal")):
+        try:
+            status = candidate.stat()
+        except FileNotFoundError:
+            found.append((-1, -1))
+            continue
+        found.append((status.st_size, status.st_mtime_ns))
+    return tuple(found)
+
+
+def _copy_still(path: Path, target: Path) -> int:
+    """Copy ``path`` (and its ``-wal``) to ``target``, again if the source moved while it was copied.
+
+    A cold store has no service holding it, but one could open it mid-copy and leave a torn copy. Returns the number
+    of attempts taken; raises ``OSError`` if the source never held still for a whole copy.
+    """
+    for attempt in range(1, _COPY_ATTEMPTS + 1):
+        before = _signature(path)
+        _copy(path, target)
+        if _sidecar(path, "-wal").exists():
+            _copy(_sidecar(path, "-wal"), _sidecar(target, "-wal"))
+        else:
+            _sidecar(target, "-wal").unlink(missing_ok=True)
+        if _signature(path) == before:
+            return attempt
+    raise OSError(f"the store kept changing while it was copied ({_COPY_ATTEMPTS} attempts)")
 
 
 @contextmanager
 def readable_store(
-    database: Path, fts: Path, vectors: Path, *, scratch: Path | None = None
+    database: Path, fts: Path, vectors: Path, *, scratch: Path | None = None, create_scratch: bool = False
 ) -> Iterator[tuple[list[Path], dict[str, Any]]]:
     """The three store files as paths that are safe to open read-only, and a note of how they were read."""
-    with readable_files([database, fts, vectors], scratch=scratch, prefix="severian-doctor-") as readable:
+    with readable_files(
+        [database, fts, vectors], scratch=scratch, prefix="severian-doctor-", create_scratch=create_scratch
+    ) as readable:
         yield readable
 
 
 @contextmanager
 def readable_files(
-    paths: list[Path], *, scratch: Path | None = None, prefix: str = "severian-read-"
+    paths: list[Path],
+    *,
+    scratch: Path | None = None,
+    prefix: str = "severian-read-",
+    require_copy: bool = False,
+    create_scratch: bool = False,
 ) -> Iterator[tuple[list[Path], dict[str, Any]]]:
     """SQLite files as paths that are safe to open read-only, and a note of how they were read.
 
     A WAL database with no ``-wal``/``-shm`` beside it (a cold store) is copied first, because a read-only open
-    creates the missing files. ``FileNotFoundError`` for a file that is not there. A private copy lives in a folder
-    only this process can open and is removed on every way out, including SIGTERM.
+    creates the missing files; the copy is retaken if the store moved while it was copied. ``FileNotFoundError`` for a
+    file that is not there. A private copy lives in a folder only this process can open and is removed on every way
+    out, including SIGTERM. When no copy can be made the files are read in place and the note says so, unless
+    ``require_copy`` is set: then ``PrivateCopyError`` is raised and nothing is opened. ``create_scratch`` makes a
+    missing ``scratch`` folder (for the default folder, which this code owns); an operator's folder must exist.
     """
     cold = [path for path in paths if _needs_private_copy(path)]
     if not cold:
@@ -345,22 +393,29 @@ def readable_files(
     try:
         with _terminate_as_exit():
             try:
+                if scratch is not None and create_scratch:
+                    scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
                 folder = Path(tempfile.mkdtemp(prefix=prefix, dir=scratch))
+                attempts = 1
                 for number, path in enumerate(paths):
                     if path not in cold:
                         resolved.append(path)
                         continue
                     target = folder / f"{number}-{path.name}"
-                    _copy(path, target)
-                    if _sidecar(path, "-wal").exists():
-                        _copy(_sidecar(path, "-wal"), _sidecar(target, "-wal"))
+                    attempts = max(attempts, _copy_still(path, target))
                     resolved.append(target)
                 note: dict[str, Any] = {
                     "mode": "private copy",
                     "files_copied": len(cold),
+                    "attempts": attempts,
                     "why": "a WAL file with no -wal/-shm open: a direct read-only open would create them",
                 }
             except OSError as error:
+                if require_copy:
+                    raise PrivateCopyError(
+                        f"a private copy of the cold store could not be made ({type(error).__name__}: {error}); "
+                        "nothing was read, so nothing was created beside it"
+                    ) from error
                 resolved = paths
                 note = {
                     "mode": "in place",
@@ -382,10 +437,16 @@ def _not_run_store(reason: str) -> list[Check]:
 
 
 def check_store(
-    database: Path, fts: Path, vectors: Path, *, now: datetime, scratch: Path | None = None
+    database: Path,
+    fts: Path,
+    vectors: Path,
+    *,
+    now: datetime,
+    scratch: Path | None = None,
+    create_scratch: bool = False,
 ) -> list[Check]:
     try:
-        with readable_store(database, fts, vectors, scratch=scratch) as (paths, read):
+        with readable_store(database, fts, vectors, scratch=scratch, create_scratch=create_scratch) as (paths, read):
             report = audit_store(paths[0], paths[1], paths[2], now=now)
             pending = _oldest_pending(paths[0], now)
     except FileNotFoundError as error:
@@ -453,12 +514,13 @@ def run_doctor(
     socket_path: str | None = None,
     now: datetime | None = None,
     scratch: Path | None = None,
+    create_scratch: bool = False,
 ) -> DoctorReport:
     moment = (now or datetime.now(UTC)).astimezone(UTC)
     checks = [
         *check_versions(),
         *check_sidecar(socket_path, local_version=_package_version("severian")),
-        *check_store(database, fts, vectors, now=moment, scratch=scratch),
+        *check_store(database, fts, vectors, now=moment, scratch=scratch, create_scratch=create_scratch),
         *check_recall(),
     ]
     return DoctorReport(tuple(checks))

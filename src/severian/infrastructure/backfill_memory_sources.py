@@ -20,10 +20,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect
 from sqlalchemy import text as sa_text
+from sqlalchemy.exc import OperationalError
 
-from severian.infrastructure.doctor import default_scratch, readable_files
+from severian.infrastructure.doctor import PrivateCopyError, default_scratch, readable_files
 from severian.infrastructure.postgresql import PostgreSQLBackend, psycopg_url
 from severian.infrastructure.sqlite import SQLiteRepository
 
@@ -35,15 +36,18 @@ class NoStore(Exception):
 def named_store(storage: str | None = None, dsn: str | None = None) -> tuple[str, str]:
     """The store the operator named: ("postgresql", dsn) or ("sqlite", folder). Never a default.
 
-    Options win over the environment; naming both kinds of store at once is refused.
+    Options win over the environment. Naming both kinds of store at once, in options or in the environment, is
+    refused, and so is an option given as blank (an unset shell variable), which must never mean "this folder".
     """
+    if (storage is not None and not storage.strip()) or (dsn is not None and not dsn.strip()):
+        raise NoStore("refusing: --storage or --dsn was given but is blank; name the store")
     storage = (storage or "").strip()
     dsn = (dsn or "").strip()
-    if storage and dsn:
-        raise NoStore("refusing: name one store, a folder or a DSN, not both")
     if not storage and not dsn:
         dsn = os.environ.get("SEVERIAN_DSN", "").strip()
         storage = os.environ.get("SEVERIAN_STORAGE", "").strip()
+    if storage and dsn:
+        raise NoStore("refusing: name one store, a folder or a DSN, not both")
     if dsn:
         return "postgresql", dsn
     if storage:
@@ -68,16 +72,23 @@ def sqlite_dry_run(folder: str, *, scratch: Path | None = None) -> dict[str, Any
     """Counts from a read-only connection: no DDL, no writes, absent tables reported rather than created.
 
     A cold WAL store is read from a private copy in ``scratch`` (default: the user's cache folder), so nothing is
-    created beside it. The result's ``read`` says which way it was read.
+    created beside it; if that copy cannot be made the dry run refuses rather than read in place. The result's
+    ``read`` says which way it was read.
     """
     path = Path(folder) / "severian.db"
     if not path.exists():
         raise NoStore(f"no store at {path}")
-    with readable_files([path], scratch=scratch or default_scratch("index-turns"), prefix="severian-index-") as (
-        readable,
-        note,
-    ):
-        counts = _sqlite_counts(readable[0])
+    try:
+        with readable_files(
+            [path],
+            scratch=scratch or default_scratch("index-turns"),
+            prefix="severian-index-",
+            require_copy=True,
+            create_scratch=scratch is None,
+        ) as (readable, note):
+            counts = _sqlite_counts(readable[0])
+    except PrivateCopyError as error:
+        raise NoStore(f"refusing: {error}") from error
     counts["read"] = note
     return counts
 
@@ -89,6 +100,8 @@ def _sqlite_counts(path: Path) -> dict[str, Any]:
             str(row[0])
             for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
         }
+        if "records" not in tables:
+            raise NoStore(f"no Severian store at {path} (it has no records table)")
         pairs = _pairs(
             [
                 row[0]
@@ -112,10 +125,12 @@ def _sqlite_counts(path: Path) -> dict[str, Any]:
 
 
 def postgres_dry_run(dsn: str) -> dict[str, Any]:
-    """Counts from SELECTs only: no DDL, no writes."""
+    """Counts from SELECTs only: no DDL, no writes. A database with no Severian store is refused."""
     engine = create_engine(psycopg_url(dsn))
     try:
         with engine.connect() as connection:
+            if connection.execute(sa_text("SELECT to_regclass('records')")).scalar() is None:
+                raise NoStore("refusing: no Severian store at that DSN (it has no records table)")
             present = connection.execute(sa_text("SELECT to_regclass('memory_sources')")).scalar()
             pairs = _pairs(
                 [
@@ -153,26 +168,67 @@ def postgres_dry_run(dsn: str) -> dict[str, Any]:
         engine.dispose()
 
 
-def writable_repository(kind: str, target: str) -> Any:
-    """A writable repository for --apply and --rollback: the only paths allowed to create tables."""
+def _has_table(engine: Any, name: str) -> bool:
+    return bool(inspect(engine).has_table(name))
+
+
+def writable_repository(kind: str, target: str, *, need_index: bool = False) -> Any | None:
+    """A writable repository for --apply and --rollback, on a store that already exists.
+
+    Nothing is created where there is no Severian store: a folder without ``severian.db``, a file or database without
+    the ``records`` table, are refused (``NoStore``). With ``need_index`` (a rollback) a store that has no index yet
+    gives ``None``: there is nothing to delete, and no table is created just to delete nothing.
+    """
     if kind == "postgresql":
-        backend = PostgreSQLBackend(dsn=target)
-        backend.initialize()
-        return backend
-    folder = Path(target)
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    repository = SQLiteRepository(folder / "severian.db")
+        repository: Any = PostgreSQLBackend(dsn=target)
+        where = "that DSN"
+    else:
+        path = Path(target) / "severian.db"
+        if not path.is_file():
+            raise NoStore(f"no store at {path}")
+        repository = SQLiteRepository(path)
+        where = str(path)
+    if not _has_table(repository.engine, "records"):
+        repository.close()
+        raise NoStore(f"refusing: no Severian store at {where} (it has no records table)")
+    if need_index and not _has_table(repository.engine, "memory_sources"):
+        repository.close()
+        return None
     repository.initialize()
     return repository
 
 
 def run(kind: str, target: str, *, mode: str, scratch: Path | None = None) -> dict[str, Any]:
-    """One run of the command. ``mode`` is ``dry-run``, ``apply`` or ``rollback``; the result is plain data."""
+    """One run of the command. ``mode`` is ``dry-run``, ``apply`` or ``rollback``; the result is plain data.
+
+    A PostgreSQL store that cannot be reached (no such database, no server, refused login) is a refusal
+    (``NoStore``) with the driver's first line, not a traceback. An apply interrupted that way writes no certificate.
+    """
+    try:
+        return _run(kind, target, mode=mode, scratch=scratch)
+    except OperationalError as error:
+        if kind != "postgresql":
+            raise
+        reason = str(getattr(error, "orig", None) or error).strip().splitlines()[0]
+        raise NoStore(f"refusing: cannot reach a usable store at that DSN ({reason})") from error
+
+
+def _run(kind: str, target: str, *, mode: str, scratch: Path | None) -> dict[str, Any]:
     if mode == "rollback":
-        return {"mode": mode, "deleted": writable_repository(kind, target).clear_memory_sources()}
+        repository = writable_repository(kind, target, need_index=True)
+        if repository is None:
+            return {"mode": mode, "deleted": 0, "index_present": False}
+        try:
+            return {"mode": mode, "deleted": repository.clear_memory_sources(), "index_present": True}
+        finally:
+            repository.close()
     if mode == "apply":
-        counts = writable_repository(kind, target).backfill_memory_sources(apply=True)
-        return {"mode": mode, **counts}
+        repository = writable_repository(kind, target)
+        assert repository is not None  # only a rollback (need_index) can get None
+        try:
+            return {"mode": mode, **repository.backfill_memory_sources(apply=True)}
+        finally:
+            repository.close()
     counts = postgres_dry_run(target) if kind == "postgresql" else sqlite_dry_run(target, scratch=scratch)
     return {"mode": mode, **counts}
 

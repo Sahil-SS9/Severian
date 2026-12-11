@@ -1345,7 +1345,10 @@ def _audit_read(database: Path, fts: Path, vectors: Path) -> tuple[Any, dict[str
     from severian.infrastructure.audit import audit_store
     from severian.infrastructure.doctor import default_scratch, readable_store
 
-    with readable_store(database, fts, vectors, scratch=default_scratch("audit")) as (paths, note):
+    with readable_store(database, fts, vectors, scratch=default_scratch("audit"), create_scratch=True) as (
+        paths,
+        note,
+    ):
         return audit_store(*paths), note
 
 
@@ -1416,7 +1419,7 @@ def prune_index(
 
 @cli.command("index-turns")
 def index_turns(
-    storage: Path | None = typer.Option(None, "--storage", help="A folder holding severian.db (SQLite)."),
+    storage: str | None = typer.Option(None, "--storage", help="A folder holding severian.db (SQLite)."),
     dsn: str | None = typer.Option(None, "--dsn", help="A PostgreSQL DSN."),
     apply: bool = typer.Option(False, "--apply", help="Write the missing links and certify the index."),
     rollback: bool = typer.Option(False, "--rollback", help="Delete every link and the certificate (the way back)."),
@@ -1438,7 +1441,7 @@ def index_turns(
         raise typer.Exit(code=2)
     mode = "rollback" if rollback else "apply" if apply else "dry-run"
     try:
-        kind, target = named_store(str(storage) if storage else None, dsn)
+        kind, target = named_store(storage, dsn)
         result = run(kind, target, mode=mode, scratch=scratch)
     except NoStore as error:
         typer.echo(str(error), err=True)
@@ -1513,9 +1516,10 @@ def doctor(
     """
     from severian.infrastructure.doctor import default_scratch, run_doctor
 
+    owned = scratch is None
     if scratch is None:
         scratch = default_scratch("doctor")  # B-5: the user's cache folder, not the RAM-backed /tmp
-    report = run_doctor(database, fts, vectors, socket_path=socket, scratch=scratch)
+    report = run_doctor(database, fts, vectors, socket_path=socket, scratch=scratch, create_scratch=owned)
     _emit(report.to_dict())
     if not report.ok:
         raise typer.Exit(code=1)

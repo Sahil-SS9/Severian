@@ -46,6 +46,16 @@ variables; see the Configuration table in the [README](README.md).
 
 ### Fixed
 
+- **`severian index-turns` refuses instead of guessing or creating, and the read-only commands survive a
+  read-only home.** Findings of the pre-push review. `--storage ""` (an unset shell variable) used to mean the
+  current folder; `--apply` and `--rollback` on a folder or PostgreSQL database with no Severian store created a new
+  one and reported success; `SEVERIAN_STORAGE` and `SEVERIAN_DSN` both set silently picked PostgreSQL; a dry run on a
+  database with no store died with a traceback; a dry run whose private copy could not be made read the cold store
+  in place and left `-wal`/`-shm` beside it. Each is now a refusal with exit code 2 and nothing created, and a
+  rollback on a store that has no index yet creates no table. `audit`, `prune-index` and `doctor` create their cache
+  folder only when a copy is needed, and a private copy is retaken when the store moved while it was copied (the
+  `read` note gains `attempts`).
+
 - **The turn index stays complete through dream merges, and building it no longer blocks writers.** Three findings
   of the pre-push review. `add_memory_sources` (the dream merge folding a duplicate into its survivor) wrote no turn
   links, so once the index was certified the survivor dropped out of the neighbour fill for the turns it gained; it
