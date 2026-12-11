@@ -102,6 +102,11 @@ def resolve_embedding_metadata(embedding: Any) -> EmbeddingMetadata:
             revision=revision,
             dimension=int(embedding.dimension),
             normalize=True,
+            # R-13 (10/12/2026): a historical label, kept on purpose. The model itself pools on the last token
+            # (its own config enables only last-token pooling), so "mean" is wrong as a description. But this label
+            # is part of the embedding fingerprint every stored vector was written under: correcting it changes the
+            # fingerprint, and every existing store then refuses to open (shown on a copy of the live store). It
+            # describes nothing the code does. Change it only together with a path that reads both fingerprints.
             pooling="mean",
             prompt_contract=prompt_contract,
             runtime="sentence-transformers",
