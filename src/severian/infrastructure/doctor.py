@@ -449,6 +449,7 @@ def check_store(
         with readable_store(database, fts, vectors, scratch=scratch, create_scratch=create_scratch) as (paths, read):
             report = audit_store(paths[0], paths[1], paths[2], now=now)
             pending = _oldest_pending(paths[0], now)
+            turn_index = _turn_index(paths[0])
     except FileNotFoundError as error:
         return _not_run_store(f"a store file was not found ({error}), so the store could not be read")
     except Exception as error:  # noqa: BLE001 - "could not read" is not a finding about the store
@@ -474,15 +475,20 @@ def check_store(
     index_found = _by_kind(report, INDEX_KINDS)
     index_data: dict[str, Any] = {
         "scopes": report.counts, "vector_coverage": report.vector_coverage, "findings": index_found, "read": read,
+        "turn_index": turn_index,
     }
+    turn_line = ("turn index on, certified " + str(turn_index["certified_at"])) if turn_index["certified"] \
+        else "turn index off (not certified: the neighbour fill uses its old read)"
     if index_found:
         parts = ", ".join(f"{kind}: {entry['findings']}" for kind, entry in sorted(index_found.items()))
         checks.append(Check("index", "index match", FAULT,
-                            f"the search indexes do not match the store ({parts}); `severian audit` has the detail",
+                            f"the search indexes do not match the store ({parts}); `severian audit` has the detail;"
+                            f" {turn_line}",
                             index_data))
     else:
         checks.append(Check("index", "index match", OK,
-                            "the keyword and vector indexes hold exactly the active memories", index_data))
+                            f"the keyword and vector indexes hold exactly the active memories; {turn_line}",
+                            index_data))
 
     other = {kind: entry for kind, entry in _by_kind(report, frozenset(f.kind for f in report.findings)).items()
              if kind not in INDEX_KINDS | JOB_KINDS}
@@ -498,9 +504,22 @@ def check_store(
     return checks
 
 
+def _turn_index(database: Path) -> dict[str, Any]:
+    """Whether the turn index (R-7) is certified, read from the store copy the other checks read."""
+    with closing(sqlite3.connect(f"file:{database}?mode=ro", uri=True)) as connection:
+        has_state = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_sources_state'"
+        ).fetchone()
+        at = None
+        if has_state:
+            at = connection.execute("SELECT MAX(completed_at) FROM memory_sources_state").fetchone()[0]
+    return {"certified": at is not None, "certified_at": None if at is None else str(at)}
+
+
 def check_recall() -> list[Check]:
     return [Check("recall", "timings", NOT_RUN,
-                  "recall timings are measured by the recall-speed work and join this report when the branches merge")]
+                  "recall timings live in each bot's process (last_recall_timings) and are logged when"
+                  " SEVERIAN_RECALL_DEADLINE_MS stops a recall; this report does not read bot logs")]
 
 
 # -- the report --------------------------------------------------------------------------------

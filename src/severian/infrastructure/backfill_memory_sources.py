@@ -68,6 +68,14 @@ def _pairs(payloads: list[str]) -> set[tuple[str, str]]:
     return pairs
 
 
+_OFF: dict[str, Any] = {"certified": False, "certified_at": None}
+
+
+def _certificate(completed_at: Any) -> dict[str, Any]:
+    """Whether the index is certified: the fill reads it only then. ``index_present`` only says the tables exist."""
+    return {"certified": completed_at is not None, "certified_at": None if completed_at is None else str(completed_at)}
+
+
 def sqlite_dry_run(folder: str, *, scratch: Path | None = None) -> dict[str, Any]:
     """Counts from a read-only connection: no DDL, no writes, absent tables reported rather than created.
 
@@ -112,14 +120,25 @@ def _sqlite_counts(path: Path) -> dict[str, Any]:
             ]
         )
         if "memory_sources" not in tables:
-            return {"index_present": False, "links": len(pairs), "missing": len(pairs), "written": 0}
+            return {"index_present": False, **_OFF, "links": len(pairs), "missing": len(pairs), "written": 0}
         known = {
             (str(memory_id), str(observation_id))
             for memory_id, observation_id in connection.execute(
                 "SELECT memory_id, observation_id FROM memory_sources"
             ).fetchall()
         }
-        return {"index_present": True, "links": len(pairs), "missing": len(pairs - known), "written": 0}
+        certified_at = (
+            connection.execute("SELECT MAX(completed_at) FROM memory_sources_state").fetchone()[0]
+            if "memory_sources_state" in tables
+            else None
+        )
+        return {
+            "index_present": True,
+            **_certificate(certified_at),
+            "links": len(pairs),
+            "missing": len(pairs - known),
+            "written": 0,
+        }
     finally:
         connection.close()
 
@@ -146,6 +165,7 @@ def postgres_dry_run(dsn: str) -> dict[str, Any]:
             if present is None:
                 return {
                     "index_present": False,
+                    **_OFF,
                     "links": len(pairs),
                     "missing": len(pairs),
                     "written": 0,
@@ -157,8 +177,14 @@ def postgres_dry_run(dsn: str) -> dict[str, Any]:
                     sa_text("SELECT memory_id, observation_id FROM memory_sources")
                 ).all()
             }
+            certified_at = (
+                connection.execute(sa_text("SELECT MAX(completed_at) FROM memory_sources_state")).scalar()
+                if connection.execute(sa_text("SELECT to_regclass('memory_sources_state')")).scalar() is not None
+                else None
+            )
         return {
             "index_present": True,
+            **_certificate(certified_at),
             "links": len(pairs),
             "missing": len(pairs - known),
             "written": 0,
@@ -217,16 +243,17 @@ def _run(kind: str, target: str, *, mode: str, scratch: Path | None) -> dict[str
     if mode == "rollback":
         repository = writable_repository(kind, target, need_index=True)
         if repository is None:
-            return {"mode": mode, "deleted": 0, "index_present": False}
+            return {"mode": mode, "deleted": 0, "index_present": False, "certified": False}
         try:
-            return {"mode": mode, "deleted": repository.clear_memory_sources(), "index_present": True}
+            deleted = repository.clear_memory_sources()
+            return {"mode": mode, "deleted": deleted, "index_present": True, "certified": False}
         finally:
             repository.close()
     if mode == "apply":
         repository = writable_repository(kind, target)
         assert repository is not None  # only a rollback (need_index) can get None
         try:
-            return {"mode": mode, **repository.backfill_memory_sources(apply=True)}
+            return {"mode": mode, **repository.backfill_memory_sources(apply=True), "certified": True}
         finally:
             repository.close()
     counts = postgres_dry_run(target) if kind == "postgresql" else sqlite_dry_run(target, scratch=scratch)
@@ -258,13 +285,18 @@ def main(argv: list[str] | None = None) -> int:
 def describe(result: dict[str, Any]) -> str:
     """One plain line for an operator."""
     if result["mode"] == "rollback":
-        return f"rollback: deleted {result['deleted']} link row(s)"
+        return f"rollback: deleted {result['deleted']} link row(s); the index is off (the fill uses its old read)"
     if result["mode"] == "apply":
         return (
             f"applied: memories {result['memories']}, links {result['links']}, "
-            f"missing {result['missing']}, memories written {result['written']}"
+            f"missing {result['missing']}, memories written {result['written']}; the index is on"
         )
-    state = "present" if result["index_present"] else "absent (the index tables do not exist yet)"
+    if result.get("certified"):
+        state = f"present, on (certified {result['certified_at']})"
+    elif result["index_present"]:
+        state = "present, off (not certified: the fill uses its old read)"
+    else:
+        state = "absent (the index tables do not exist yet), off"
     return (
         f"dry run: index {state}, links {result['links']}, missing {result['missing']}, "
         f"memories written {result['written']} - nothing was written"

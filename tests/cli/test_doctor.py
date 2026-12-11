@@ -652,3 +652,22 @@ def test_the_command_takes_a_scratch_folder(store: Store, tmp_path: Path) -> Non
     result = CliRunner().invoke(cli, ["doctor", *flags(store), "--scratch", str(scratch)])
     assert result.exit_code == 0, result.output
     assert list(scratch.iterdir()) == []
+
+
+# -- the turn index and the recall line (final fix batch, 11/12) --------------------------------------
+
+
+def test_the_index_check_says_whether_the_turn_index_is_on(store: Store) -> None:
+    off = the(store.run(), "index")
+    assert off.data["turn_index"] == {"certified": False, "certified_at": None}
+    assert "turn index off" in off.detail
+    edit_store(store, "INSERT INTO memory_sources_state (completed_at) VALUES ('2026-12-11T11:05:02+00:00')")
+    on = the(store.run(), "index")
+    assert on.data["turn_index"] == {"certified": True, "certified_at": "2026-12-11T11:05:02+00:00"}
+    assert "turn index on" in on.detail and on.status == OK
+
+
+def test_the_recall_line_is_not_a_stale_promise(store: Store) -> None:
+    detail = the(store.run(), "recall").detail
+    assert "branches merge" not in detail
+    assert "last_recall_timings" in detail and "SEVERIAN_RECALL_DEADLINE_MS" in detail

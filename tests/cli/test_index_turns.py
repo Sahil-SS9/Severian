@@ -141,3 +141,37 @@ def test_a_dry_run_on_an_open_store_reads_it_in_place(tmp_path: Path) -> None:
         assert result.exit_code == 0 and json.loads(result.stdout)["read"]["mode"] == "in place", result.output
     finally:
         holder.close()
+
+
+# -- whether the index is on (final fix batch, 11/12) -------------------------------------------------
+#
+# Found on the live deploy: after a rollback the dry run still said "index_present": true (it means "the tables
+# exist"), and nothing an operator runs said whether the index is certified, which is what switches the fill over.
+
+
+def test_the_dry_run_says_whether_the_index_is_certified(tmp_path: Path) -> None:
+    _store(tmp_path, with_index=False)
+    before = json.loads(_run_out("--storage", str(tmp_path)))
+    assert before["certified"] is False and before["certified_at"] is None
+
+    applied = json.loads(_run_out("--storage", str(tmp_path), "--apply"))
+    assert applied["certified"] is True
+
+    on = json.loads(_run_out("--storage", str(tmp_path)))
+    assert on["certified"] is True and on["certified_at"]
+
+    back = json.loads(_run_out("--storage", str(tmp_path), "--rollback"))
+    assert back["certified"] is False
+
+    off = json.loads(_run_out("--storage", str(tmp_path)))
+    assert off["index_present"] is True and off["certified"] is False and off["certified_at"] is None
+    assert off["missing"] == 1
+
+
+def test_the_plain_line_says_on_or_off() -> None:
+    from severian.infrastructure.backfill_memory_sources import describe
+
+    common = {"mode": "dry-run", "links": 1, "missing": 0, "written": 0, "index_present": True}
+    assert "on (certified 2026-12-11T11:05:02" in describe({**common, "certified": True,
+                                                           "certified_at": "2026-12-11T11:05:02+00:00"})
+    assert "off" in describe({**common, "certified": False, "certified_at": None})

@@ -57,6 +57,11 @@ variables; see the Configuration table in the [README](README.md).
 
 ### Fixed
 
+- **`index-turns` and `doctor` say whether the turn index is on.** After a rollback the dry run still said
+  `"index_present": true`, which only means the tables exist, and nothing an operator runs said whether the index is
+  certified, the switch that moves the neighbour fill onto it. Every `index-turns` result now carries `certified` (the
+  dry run also `certified_at`) and its plain line says present or absent, on or off; the index check in `doctor`
+  carries `turn_index` and says on or off. The recall line no longer promises timings "when the branches merge".
 - **`severian index-turns` refuses instead of guessing or creating, and the read-only commands survive a
   read-only home.** Findings of the pre-push review. `--storage ""` (an unset shell variable) used to mean the
   current folder; `--apply` and `--rollback` on a folder or PostgreSQL database with no Severian store created a new
