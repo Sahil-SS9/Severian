@@ -235,17 +235,25 @@ ON CONFLICT (memory_id, observation_id) DO UPDATE SET source_session = EXCLUDED.
 )
 
 
+def psycopg_url(dsn: str) -> str:
+    """A DSN for SQLAlchemy: a bare ``postgresql://`` gets the bundled psycopg 3 driver.
+
+    SQLAlchemy reads a bare ``postgresql://`` as psycopg2, which Severian does not install. A DSN that already names a
+    dialect (``postgresql+...://``) is kept as given.
+    """
+    url = dsn.strip()
+    if url.startswith("postgresql://") and "+" not in url.split("://", 1)[0]:
+        url = url.replace("postgresql://", "postgresql+psycopg://", 1)
+    return url
+
+
 class PostgreSQLBackend(TaskNoteStore):
     _records = records
 
     def __init__(self, *, dsn: str):
         if not dsn or not dsn.strip():
             raise ValueError("PostgreSQL backend requires a non-empty DSN")
-        # Default SQLAlchemy's postgresql:// dialect to psycopg3 (the
-        # bundled driver) unless the caller pinned a specific dialect.
-        self.dsn = dsn.strip()
-        if self.dsn.startswith("postgresql://") and "+" not in self.dsn.split("://", 1)[0]:
-            self.dsn = self.dsn.replace("postgresql://", "postgresql+psycopg://", 1)
+        self.dsn = psycopg_url(dsn)
         self.engine: Engine = create_engine(self.dsn, pool_pre_ping=True)
         # R-9: a recall's deadline reaches PostgreSQL as the statement's own timeout.
         event.listen(self.engine, "before_cursor_execute", recall_deadline_hook)

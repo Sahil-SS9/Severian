@@ -7,13 +7,16 @@ and ran `initialize()` — table creation — before it knew whether this was a 
 from __future__ import annotations
 
 import hashlib
+import os
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 import pytest
+from sqlalchemy import Engine, event
 
 from severian.domain.models import Collection, Memory, Observation, Scope
-from severian.infrastructure.backfill_memory_sources import main
+from severian.infrastructure.backfill_memory_sources import main, postgres_dry_run
 from severian.infrastructure.sqlite import SQLiteRepository
 
 
@@ -112,3 +115,48 @@ def test_a_dry_run_on_an_indexed_store_writes_nothing(
     assert "index present" in out, out
     assert "nothing was written" in out, out
     assert link_count() == before, "the dry run wrote links"
+
+
+# -- PostgreSQL: the dry run only reads --------------------------------------------------------------
+# Until 11/12 this was true by construction only, and the dry run could not run at all with a bare postgresql:// DSN
+# (SQLAlchemy read it as psycopg2, which Severian does not install).
+
+
+@pytest.fixture
+def pg_dsn() -> str:
+    dsn = os.environ.get("SEVERIAN_PG_DSN", "")
+    if not dsn or os.environ.get("SEVERIAN_PG_ALLOW_RESET") != "1":
+        pytest.skip("SEVERIAN_PG_DSN and SEVERIAN_PG_ALLOW_RESET=1 are needed for the PostgreSQL dry-run proof")
+    return dsn
+
+
+def test_the_postgres_dry_run_sends_only_selects_and_creates_nothing(pg_dsn: str) -> None:
+    from sqlalchemy import create_engine, text
+
+    from severian.infrastructure.postgresql import PostgreSQLBackend, psycopg_url
+
+    backend = PostgreSQLBackend(dsn=pg_dsn)
+    backend.reset(acknowledge=True)
+    backend.initialize()
+    backend.close()
+    engine = create_engine(psycopg_url(pg_dsn))
+    with engine.begin() as connection:  # a store from before R-7
+        connection.execute(text("DROP TABLE IF EXISTS memory_sources_state"))
+        connection.execute(text("DROP TABLE IF EXISTS memory_sources"))
+    statements: list[str] = []
+
+    def capture(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool) -> None:
+        statements.append(statement)
+
+    event.listen(Engine, "before_cursor_execute", capture)
+    try:
+        counts = postgres_dry_run(pg_dsn)
+    finally:
+        event.remove(Engine, "before_cursor_execute", capture)
+
+    assert counts["index_present"] is False and counts["written"] == 0
+    sent = [statement.strip().split(None, 1)[0].upper() for statement in statements]
+    assert "SELECT" in sent and set(sent) <= {"SELECT", "SHOW"}, statements  # SHOW: the driver reading settings
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT to_regclass('memory_sources')")).scalar() is None
+    engine.dispose()

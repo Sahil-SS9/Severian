@@ -87,7 +87,9 @@ def postgres_dry_run(dsn: str) -> dict[str, Any]:
     from sqlalchemy import create_engine
     from sqlalchemy import text as sa_text
 
-    engine = create_engine(dsn)
+    from severian.infrastructure.postgresql import psycopg_url
+
+    engine = create_engine(psycopg_url(dsn))
     try:
         with engine.connect() as connection:
             present = connection.execute(sa_text("SELECT to_regclass('memory_sources')")).scalar()

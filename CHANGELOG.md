@@ -40,6 +40,11 @@ variables; see the Configuration table in the [README](README.md).
 
 ### Fixed
 
+- **The turn-index dry run works against PostgreSQL with a plain `postgresql://` DSN.** It built its own engine from the
+  DSN as given, which SQLAlchemy reads as the psycopg2 driver; Severian installs psycopg 3, so the dry run stopped with
+  `No module named 'psycopg2'`. Both the backend and the dry run now go through one `psycopg_url()`. A new test
+  proves the PostgreSQL dry run sends SELECT statements only and creates no table on a store from before the index.
+
 - **Two recall reads use their indexes on SQLite (R-18 follow-up).** Without `ANALYZE` statistics SQLite picked the
   `record_type` index for the candidate read and the replaced-by lookup and walked every memory: about 100 ms and
   260 ms on the live copy, against 1 ms each now. The replaced-by index is now partial (only rows that have a
