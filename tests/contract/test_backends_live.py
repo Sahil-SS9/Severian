@@ -416,10 +416,10 @@ def test_import_rejects_rechecksummed_scope_metadata_forgery(backend: Any) -> No
         backend.import_json(json.dumps(document))
 
 
-def test_backup_writes_restorable_snapshot(backend: Any) -> None:
+def test_backup_writes_restorable_snapshot(backend: Any, tmp_path: Path) -> None:
     scope = _unique_scope()
     backend.add_observation(Observation(scope=scope, content="backup me"))
-    destination = Path(f"/tmp/severian-conformance-{id(backend)}.json")
+    destination = tmp_path / "severian-conformance.json"
     backend.backup(destination)
     assert destination.exists()
     assert destination.stat().st_size > 0

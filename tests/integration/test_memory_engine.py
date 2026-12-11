@@ -501,12 +501,12 @@ def test_correction_converges_projection_via_rebuild_fallback(repo, tmp_path):
     assert hits[0].memory.id == revision.id
 
 
-def test_erase_memory_tombstones_from_active_reads_and_search(repo):
+def test_erase_memory_tombstones_from_active_reads_and_search(repo, tmp_path):
     """OPS-02: erase_memory removes a memory from active reads and search
     (tombstone semantics) while history preserves the record for audit."""
     sc = scope()
-    fts = FTS5Index(Path("/tmp/severian-ops02-fts.db"))
-    vec = LocalVectorIndex(Path("/tmp/severian-ops02-vec.db"), HashEmbedding())
+    fts = FTS5Index(tmp_path / "ops02-fts.db")
+    vec = LocalVectorIndex(tmp_path / "ops02-vec.db", HashEmbedding())
     coordinator = ProjectionCoordinator(repo, fts, vec)
 
     observation = IngestionService(repo).ingest(sc, "Ada founded a company", {}).observation
@@ -551,13 +551,13 @@ def test_erase_memory_tombstones_from_active_reads_and_search(repo):
     assert {m.id for m in history} == {mem.id, tombstone.id}
 
 
-def test_erase_observation_propagates_to_derived_memories(repo):
+def test_erase_observation_propagates_to_derived_memories(repo, tmp_path):
     """OPS-02: erase_observation tombstones the source AND erases every
     active memory derived from it — search stops returning facts whose
     only source was erased."""
     sc = scope()
-    fts = FTS5Index(Path("/tmp/severian-ops02b-fts.db"))
-    vec = LocalVectorIndex(Path("/tmp/severian-ops02b-vec.db"), HashEmbedding())
+    fts = FTS5Index(tmp_path / "ops02b-fts.db")
+    vec = LocalVectorIndex(tmp_path / "ops02b-vec.db", HashEmbedding())
     coordinator = ProjectionCoordinator(repo, fts, vec)
 
     result = IngestionService(repo).ingest(sc, "Grace invented COBOL", {})

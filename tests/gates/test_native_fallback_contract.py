@@ -118,7 +118,7 @@ def test_invalid_backend_value_rejected(native_absent: None) -> None:
         NativeAccelAdapter("cuda")
 
 
-def test_fallback_recorded_not_silent(native_absent: None) -> None:
+def test_fallback_recorded_not_silent(native_absent: None, tmp_path: Path) -> None:
     """auto mode falling back must leave observable state, not silence."""
     from severian.infrastructure.native_accel import NativeAccelAdapter
 
@@ -128,7 +128,7 @@ def test_fallback_recorded_not_silent(native_absent: None) -> None:
     # diagnostics visible through the index
     from severian.infrastructure.vector import HashEmbedding, LocalVectorIndex
 
-    index = LocalVectorIndex(Path("/tmp/test-native-fallback.db"), HashEmbedding(dimension=8))
+    index = LocalVectorIndex(tmp_path / "test-native-fallback.db", HashEmbedding(dimension=8))
     diag = index.backend_diagnostics()
     assert diag["requested"] == "auto"
     assert diag["selected"] in ("python", "rust")
