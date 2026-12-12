@@ -663,6 +663,19 @@ def detect_contradictions(
     return [(verdict.memory_a_id, verdict.memory_b_id, verdict.overlap) for verdict in classified.contradictions]
 
 
+# A saved conversation message (``user: ...`` / ``assistant: ...`` lines, behind an optional date label), a tool's
+# turn (``delegated task: ...``), or a message imported from the old memory system (``[USER]``, ``[ASSISTANT]``).
+_SAVED_MESSAGE = re.compile(
+    r"(?m)^(?:\[[^\]\n]{1,80}\][ \t]*)*(?:user|assistant|delegated task|delegated result):[ \t]"
+    r"|\[(?:USER|ASSISTANT)\]|\[conversation\]"
+)
+
+
+def is_saved_message(content: str) -> bool:
+    """True when the memory is a copy of a conversation message (what was said), not a claim distilled from one."""
+    return _SAVED_MESSAGE.search(content) is not None
+
+
 def triage(
     memories: list[Memory],
     *,
@@ -678,6 +691,7 @@ def triage(
     """
     tokens = _tokens_cached([m.content for m in memories])
     proper_by_index = [proper_tokens(m.content) for m in memories]
+    saved = [is_saved_message(m.content) for m in memories]
     verdicts = Triage()
     # 0.6.2: statements are read lazily, only for memories in a value-bearing pair.
     statements_by_index: dict[int, tuple[Statement, ...]] = {}
@@ -708,6 +722,11 @@ def triage(
         )
         if kind is None:
             continue
+        if kind == CONTRADICT and (saved[a_idx] or saved[b_idx]):
+            # 0.6.10: a saved conversation message is a record of what was said, not a claim. Two such records
+            # that share most of their words are a repeat (Sahil's review of 20 flagged pairs: all "both true",
+            # the same message saved twice or with a little more), never a contradiction.
+            kind = COMPATIBLE
         if kind == CONTRADICT and not set(memories[a_idx].source_observation_ids).isdisjoint(
             memories[b_idx].source_observation_ids
         ):

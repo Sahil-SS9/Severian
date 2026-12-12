@@ -326,3 +326,34 @@ def test_facts_from_one_message_never_contradict() -> None:
     assert not [v for v in triage(together).verdicts if v.kind == CONTRADICT]
     apart = [_derived("The user selected option 1.", "o1"), _derived("The user selected option 2.", "o2")]
     assert [v for v in triage(apart).verdicts if v.kind == CONTRADICT]  # a later message can change a choice
+
+
+def test_copies_of_conversation_messages_never_contradict() -> None:
+    """0.6.10 (Trial 1, Sahil's review of 20 flagged pairs: "all both true; repetitive messages from the same
+    session"): a memory that is a saved conversation message is a record of what was said, not a claim. Two such
+    records that share most of their words are a repeat, never a contradiction."""
+    from severian.application.dreaming import CONTRADICT, triage
+
+    said = [
+        _derived("[2026/11/16 (Mon) 19:39] user: please provide a progress update\nassistant: Recording is going "
+                 "steadily, with nothing broken and nothing waiting on you.", "o1", kind="fact"),
+        _derived("[2026/11/16 (Mon) 20:30] user: please provide a progress update\nassistant: Recording is going "
+                 "well, and nothing is waiting on you.", "o2", kind="fact"),
+        _derived("[Mnemosyne working 2026-09-02] [USER] Reply with exactly `OK` and nothing else.", "o3", kind="fact"),
+        _derived("[Mnemosyne working 2026-09-16] [USER] Reply with exactly the word: DONE and nothing else.", "o4",
+                 kind="fact"),
+        _derived("[2026/10/30 (Fri) 14:25] delegated task: Stage 1 of the voice audition, round one\ndelegated "
+                 "result: done", "o5", kind="fact"),
+        _derived("[2026/10/30 (Fri) 16:39] delegated task: Stage 2 of the voice audition, round two\ndelegated "
+                 "result: done", "o6", kind="fact"),
+    ]
+    assert not [v for v in triage(said).verdicts if v.kind == CONTRADICT]
+
+
+def test_two_plain_facts_still_contradict() -> None:
+    """The check keeps working where it means something: two claims that change one value."""
+    from severian.application.dreaming import CONTRADICT, triage
+
+    facts = [_derived("the office address is 10 downing street", "o1", kind="fact"),
+             _derived("the office address is 20 downing street", "o2", kind="fact")]
+    assert [v for v in triage(facts).verdicts if v.kind == CONTRADICT]

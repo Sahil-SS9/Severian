@@ -20,6 +20,11 @@ variables; see the Configuration table in the [README](README.md).
   A and B", "close items 1 and 2") yields facts that differ in one value; the dreaming pass flagged them as
   contradictions. They were said together, so they are true together; a later message can still contradict either.
   On the live store this was 34 of the 41 flagged user-fact pairs.
+- **A saved conversation message is never flagged as contradicting another.** A memory that is a copy of what was
+  said (`user:` / `assistant:` lines, a tool's `delegated task:` turn, a message imported from the old memory system)
+  is a record, not a claim; two such records sharing most of their words are a repeat. Reviewed by the owner: all 20
+  of a sample were "both true", the same message saved twice or with a little more. Plain facts still contradict.
+  On a copy of the live store, with this release's labels applied: flagged pairs 200 -> 15 (1,241 before 0.6.10).
 
 ### Changed
 - **Reminders switch on without cues.** `SEVERIAN_ANTICIPATION` now turns on instructions-for-later and their
