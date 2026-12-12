@@ -668,6 +668,7 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
             bootstrap_hits,
             max_chars=bootstrap_budget,
             query=query,
+            header=not session_context,  # M-3: the data statement once, at the top of what is handed over
         )
         if not bootstrap_context:
             return session_context

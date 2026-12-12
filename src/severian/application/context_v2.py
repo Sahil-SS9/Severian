@@ -22,6 +22,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
+from severian.application.originlabels import DATA_HEADER, context_origin_enabled
+from severian.domain.models import normalize_origin
+
 _SWITCH = "SEVERIAN_CONTEXT_FORMAT"
 _V2 = "v2"
 
@@ -88,6 +91,7 @@ class ContextItem:
     said: str | None = None
     quote: str | None = None
     sources: str = ""
+    origin: str = ""  # M-3: who wrote it (shown while SEVERIAN_CONTEXT_ORIGIN is on; unlabelled shows unknown)
 
 
 class ContextV2Assembler:
@@ -104,30 +108,35 @@ class ContextV2Assembler:
             raise ValueError("max_chars must be at least 32 when set")
         self.max_chars = max_chars
 
-    def assemble(self, items: Sequence[ContextItem]) -> str:
+    def assemble(self, items: Sequence[ContextItem], *, header: bool = True) -> str:
         if not items:
             return ""
         separator = "\n\n"
+        labels = context_origin_enabled()
+        lead = f"{DATA_HEADER}{separator}{_LEAD}" if labels and header else _LEAD
         if self.max_chars is None:
-            body = separator.join(self._render(number, item, None) or "" for number, item in enumerate(items, 1))
-            return separator.join((_LEAD, body, _ABSTAIN))
+            body = separator.join(
+                self._render(number, item, None, labels=labels) or "" for number, item in enumerate(items, 1)
+            )
+            return separator.join((lead, body, _ABSTAIN))
         # Reserve the framing first, so under a tight cap the rule survives and only note text is cut.
-        budget = self.max_chars - len(_LEAD) - len(_ABSTAIN) - 2 * len(separator)
+        budget = self.max_chars - len(lead) - len(_ABSTAIN) - 2 * len(separator)
         notes: list[str] = []
         used = 0
         for number, item in enumerate(items, 1):
             before = len(separator) if notes else 0  # the separator between consecutive notes
-            note = self._render(number, item, budget - used - before)
+            note = self._render(number, item, budget - used - before, labels=labels)
             if note is None:
                 break
             notes.append(note)
             used += before + len(note)
-        parts = [_LEAD, *notes, _ABSTAIN]
+        parts = [lead, *notes, _ABSTAIN]
         block = separator.join(parts)
         return block if len(block) <= self.max_chars else block[: self.max_chars]
 
-    def _render(self, number: int, item: ContextItem, room: int | None) -> str | None:
-        head = f"{number}. [{item.state}" + (f", said {item.said}" if item.said else "") + "] "
+    def _render(self, number: int, item: ContextItem, room: int | None, *, labels: bool = False) -> str | None:
+        origin = f", from {normalize_origin(item.origin)}" if labels else ""
+        head = f"{number}. [{item.state}{origin}" + (f", said {item.said}" if item.said else "") + "] "
         extras: list[str] = []
         if item.quote:
             extras.append(f'   the user said: "{item.quote}"')

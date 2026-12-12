@@ -53,6 +53,9 @@ def clean_switches(monkeypatch: pytest.MonkeyPatch) -> None:
     """Inherited SEVERIAN_* settings must never decide what this module asserts."""
     for name in [key for key in os.environ if key.startswith("SEVERIAN_")]:
         monkeypatch.delenv(name, raising=False)
+    # These tests pin the v2 layout itself; M-3's data statement and origin labels are tested in
+    # test_context_origin.py, so they are off here.
+    monkeypatch.setenv("SEVERIAN_CONTEXT_ORIGIN", "0")
 
 
 @pytest.fixture

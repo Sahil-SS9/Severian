@@ -47,6 +47,9 @@ def make(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[object]:
                 monkeypatch.setenv(name, "1")
             else:
                 monkeypatch.delenv(name, raising=False)
+        # "Off" in this module means the 0.3.11 block; M-3's data statement and labels are on by default since 0.6.9
+        # and have their own byte-identity proof (test_context_origin.py), so they are off here too.
+        monkeypatch.setenv("SEVERIAN_CONTEXT_ORIGIN", "0")
         where = tmp_path / f"store{len(built)}"
         where.mkdir()
         bundle = build_bundle(database=where / "s.db", fts=where / "s.fts", vectors=where / "s.vec")

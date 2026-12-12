@@ -865,6 +865,7 @@ class MemoryService:
                     said=said,
                     quote=quote,
                     sources=", ".join(memory.source_observation_ids),
+                    origin=memory.origin,
                 )
             )
         return items
@@ -883,10 +884,14 @@ class MemoryService:
         *,
         max_chars: int | None = None,
         query: str | None = None,
+        header: bool = True,
     ) -> str:
-        """The cited context block for ``hits``, timed as the recall's ``assemble`` stage (R-9)."""
+        """The cited context block for ``hits``, timed as the recall's ``assemble`` stage (R-9).
+
+        ``header`` (M-3): whether the block opens with the statement that it is data; a caller joining two blocks
+        asks for it once."""
         with recall_stage("assemble"):
-            return self._assemble_context(scope, hits, max_chars=max_chars, query=query)
+            return self._assemble_context(scope, hits, max_chars=max_chars, query=query, header=header)
 
     def _assemble_context(
         self,
@@ -895,6 +900,7 @@ class MemoryService:
         *,
         max_chars: int | None = None,
         query: str | None = None,
+        header: bool = True,
     ) -> str:
         """The cited context block for ``hits``. ``query`` (the question) lets the round 3 fixes tell when the
         assistant's replies are the evidence (a) and whether a disagreement is about the question (b)."""
@@ -911,7 +917,7 @@ class MemoryService:
             # Handoff 2: the answerer-facing block (the same renderer the benchmark adapter uses). It carries
             # each note's current/replaced state, so the trailing conflict note is not added as well.
             return ContextV2Assembler(max_chars=max_chars).assemble(
-                self._context_items_v2(scope, hits, texts=texts)
+                self._context_items_v2(scope, hits, texts=texts), header=header
             )
         assembler = self._context if max_chars is None else ContextAssembler(max_chars=max_chars)
         # ARCH-04: assemble from the CANONICAL Memory (fetched by id), not
@@ -943,9 +949,10 @@ class MemoryService:
         note = conflict_note(stored, query=query) if self._conflict_notes else None
         displayed = [texts.get(result.memory.id, result.memory.content) for result in results]
         block = assembler.assemble(
-            results, contents=displayed, query=query, trim_replies=self._reply_trim, note=note
+            results, contents=displayed, query=query, trim_replies=self._reply_trim, note=note, header=header
         )
-        if not self._fill_budget or not results:
+        if not self._fill_budget or not results or not block:
+            # Nothing shown (M-3: a budget too small for the data statement) means nothing to fill around either.
             return block
         # SEVERIAN_FILL_BUDGET: only spend the room the caller's own items leave. When they already fill the budget
         # (LongMemEval's items are long) nothing is read and the block is returned as built.
@@ -971,7 +978,7 @@ class MemoryService:
             )
             for memory in extra
         )
-        return assembler.assemble(results, query=query, trim_replies=self._reply_trim, note=note)
+        return assembler.assemble(results, query=query, trim_replies=self._reply_trim, note=note, header=header)
 
     def health(self) -> HealthReport:
         components: dict[str, str] = {}

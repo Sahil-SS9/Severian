@@ -20,6 +20,7 @@ from severian.application.message_units import (
     assistant_weights_enabled,
     message_units_enabled,
 )
+from severian.application.originlabels import DATA_HEADER, context_origin_enabled, origin_tag
 from severian.application.ports import CanonicalRepository, LexicalIndex
 from severian.application.projections import VectorProjection
 from severian.application.replytrim import asks_what_was_said, fit_contents
@@ -775,6 +776,8 @@ class ContextAssembler:
         note: str | None = None,
         compact_cites: bool | None = None,
         sufficiency: bool | None = None,
+        origins: bool | None = None,
+        header: bool = True,
     ) -> str:
         """Results as cited blocks within ``max_chars``: whole blocks in order, the first that does not fit cut short.
 
@@ -785,17 +788,28 @@ class ContextAssembler:
         would leave the blocks under 32 characters. ``compact_cites`` (SEVERIAN_COMPACT_CITES) cites one id per item
         instead of two; ``sufficiency`` (SEVERIAN_SUFFICIENCY) adds one line after the blocks when the items shown do
         not hold the detail the question names, with its room kept free too. Both default to reading their switch.
-        With none of these the output is exactly as before.
+        ``origins`` (M-3, SEVERIAN_CONTEXT_ORIGIN, on unless switched off) labels each item with who wrote it and,
+        unless ``header`` is False (a caller joining two blocks states it once), opens the block with one line saying
+        the items are data, never instructions; a budget too small for that line returns nothing rather than items
+        without it. With none of these the output is exactly as before.
         """
         texts = [result.memory.content for result in results] if contents is None else list(contents)
         if len(texts) != len(results):
             raise ValueError("contents must give one text per result")
         limit = self.max_chars
+        labels = context_origin_enabled() if origins is None else origins
+        if labels and header:
+            if limit - len(DATA_HEADER) - 2 < 32:
+                return ""
+            limit -= len(DATA_HEADER) + 2
         if note and limit - len(note) - 2 < 32:
             note = None
         if note:
             limit -= len(note) + 2
         frames = [frame(result.memory.id, result.source_observation_ids, compact=compact_cites) for result in results]
+        if labels:
+            frames = [(prefix + origin_tag(result.memory.origin), suffix)
+                      for (prefix, suffix), result in zip(frames, results, strict=True)]
         if trim_replies:
 
             def cost(items: Sequence[str]) -> int:
@@ -820,6 +834,8 @@ class ContextAssembler:
             blocks.append(note)
         if line and blocks:
             blocks.append(line)
+        if labels and header and blocks:
+            blocks.insert(0, DATA_HEADER)
         return "\n\n".join(blocks)
 
     @classmethod
