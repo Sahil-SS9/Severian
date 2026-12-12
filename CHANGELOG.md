@@ -6,6 +6,13 @@ variables; see the Configuration table in the [README](README.md).
 ## [Unreleased]
 
 ### Added
+- **The worker memory lane** (M-4). A worker session (kanban, the scheduler, or a platform named in
+  `SEVERIAN_FACTS_SKIP_PLATFORMS`) is briefed at its first recall with the most relevant current facts for its task
+  from the main profile's own memory (`SEVERIAN_WORKER_BRIEFING_PROFILE`; same tenant only; capped by
+  `SEVERIAN_WORKER_BRIEFING_CHARS`, default 1,500, inside the context budget). It keeps what it marks:
+  `severian_ingest(..., finding=true)` (and the MCP tool's `finding`) saves the finding as the assistant's, with
+  `event: finding` and the kanban task id (`HERMES_KANBAN_TASK`), and that is what later recall finds; the rest of the
+  session is a program's (M-2) and kept for audit only. Its system prompt says so.
 - **What recall handed over, and whether the reply used it** (M-5, `SEVERIAN_RECALL_LEDGER`, off by default;
   measurement only). For each block the Hermes provider hands over, one `recall.delivered` audit row: the cited ids in
   the order shown, counts, and a hash of the question. After the turn, one `recall.used` row: the delivered items the

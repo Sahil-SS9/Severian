@@ -33,6 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from severian.application.derivation import DerivationGateway
 from severian.application.note_listing import InvalidCursorError
 from severian.application.service import MemoryService
+from severian.application.workerlane import mark_finding
 from severian.domain.errors import ConflictError, NotFoundError
 from severian.domain.models import ASSISTANT, Scope
 
@@ -120,6 +121,8 @@ class IngestArgs(BaseModel):
     session_id: str
     content: str = Field(min_length=1, max_length=1_000_000)
     source: dict[str, Any] = Field(default_factory=dict)
+    # M-4 (parity with the Hermes provider's severian_ingest): true keeps this as a finding of the current task.
+    finding: bool = False
 
     @field_validator("content")
     @classmethod
@@ -854,8 +857,11 @@ class SeverianMCPServer:
     def _call_ingest(self, arguments: dict[str, Any], request_id: Any) -> dict[str, Any]:
         args = IngestArgs.model_validate(arguments)
         scope = self._resolve_mcp_scope(args.scope())
+        source = dict(args.source)
+        if args.finding:
+            mark_finding(source)  # M-4
         # M-1: an MCP client is an agent writing for itself; a ``source`` key cannot say otherwise.
-        view = self._service.ingest_observation(scope, content=args.content, source=args.source, origin=ASSISTANT)
+        view = self._service.ingest_observation(scope, content=args.content, source=source, origin=ASSISTANT)
         payload = {
             "observation_id": view.observation_id,
             "content": view.content,

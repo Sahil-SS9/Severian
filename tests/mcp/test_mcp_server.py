@@ -880,3 +880,18 @@ def test_m1_mcp_ingest_is_labelled_assistant_and_source_cannot_change_it(server)
     observation_id = json.loads(response["result"]["content"][0]["text"])["observation_id"]
     stored = server._service._repository.get_observation(Scope(**_scope_args()), observation_id)
     assert stored.origin == "assistant"
+
+
+def test_m4_mcp_ingest_marks_a_finding_like_the_provider(server, monkeypatch):
+    from severian.domain.models import Scope
+
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t_feedface")
+    call = {"jsonrpc": "2.0", "id": 31, "method": "tools/call", "params": {
+        "name": "severian_ingest_observation",
+        "arguments": {**_scope_args(), "content": "Finding: the cache needs clearing.", "finding": True}}}
+    response = server.handle_message(json.dumps(call))
+    assert response["result"]["isError"] is False
+    observation_id = json.loads(response["result"]["content"][0]["text"])["observation_id"]
+    stored = server._service._repository.get_observation(Scope(**_scope_args()), observation_id)
+    assert stored.origin == "assistant"
+    assert stored.source["event"] == "finding" and stored.source["task_id"] == "t_feedface"

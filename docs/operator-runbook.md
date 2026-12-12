@@ -525,6 +525,26 @@ Severian is designed **local-first**. The current posture:
   then the bots. A worker still on an older version acknowledges the new
   `memory.superseded` event without acting on it.
 
+- **Label who wrote existing rows, then clear their index rows (0.6.9).**
+  From 0.6.9 every new observation and memory records who wrote it (`origin`),
+  and memories written only by programs stay out of search. Rows saved before
+  0.6.9 have no label and stay searchable until they are labelled. Upgrade
+  everything that writes first (bots, worker, dream job), then, with a fresh
+  backup of the store and both index files:
+
+  ```bash
+  severian label-origins --storage <folder> [--dsn …]              # dry run: what each row would get
+  severian label-origins --storage <folder> --apply                # labels; never relabels; one audit row per scope
+  severian audit        --database … --fts … --vectors …           # program memories' rows show as orphans
+  severian prune-index  --database … --fts … --vectors … --apply   # removes them
+  ```
+
+  Only turns the Hermes provider wrote are judged; imported history stays
+  `unknown`. To undo the hiding, set `SEVERIAN_INDEX_PROGRAM_TURNS=1` for every
+  process that opens the store, restart them, and run `severian audit --repair`
+  (it writes back the index rows the audit then reports missing); the labels
+  stay as a record.
+
 ## 6. systemd unit example (API + worker)
 
 ```ini

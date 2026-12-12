@@ -46,6 +46,14 @@ from severian.application.recallledger import delivered_items, query_hash, recal
 from severian.application.retrieval import RecallClock, query_vectors_cached, recall_clock
 from severian.application.service import SEARCH_VIEWS, MemoryService
 from severian.application.userfacts import turn_origin
+from severian.application.workerlane import (
+    BRIEFING_HEADER,
+    FINDING_HINT,
+    briefing_chars,
+    briefing_profile,
+    is_worker_session,
+    mark_finding,
+)
 from severian.domain.errors import ConflictError, NotFoundError
 from severian.domain.models import ASSISTANT, TOOL, Scope, TaskNote
 
@@ -300,6 +308,7 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
         self._reminded: set[str] = set()
         # M-5 (SEVERIAN_RECALL_LEDGER): the last block handed over in this session, until the turn that follows it.
         self._last_delivery: tuple[str, list[tuple[str, str]]] | None = None
+        self._briefed = False  # M-4: a worker session is briefed at its first recall only
         # R-9: the stage timings of the last recall (milliseconds only), read by tools and probes.
         self.last_recall_timings: dict[str, Any] | None = None
         self._derived_scope = False
@@ -400,6 +409,7 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
         self._scope = new_scope
         self._session_id = session_id
         self._reminded = set()
+        self._briefed = False
         self._derived_scope = derived
         self._writes_enabled = not (isinstance(context, str) and context in _NON_PRIMARY_CONTEXTS)
         self._platform = platform if isinstance(platform, str) and platform.strip() else None
@@ -535,15 +545,49 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
         )
         if self._scope is None:
             return block
+        if is_worker_session(self._platform):
+            block += FINDING_HINT  # M-4
         scope_args = ", ".join(f"{dimension}={getattr(self._scope, dimension)}" for dimension in _SCOPE_DIMS)
         return f"{block} Pass these exact scope arguments to every memory tool: {scope_args}."
 
     def prefetch(self, query: str, *, session_id: str = "", **kwargs: Any) -> str:
         """Source-cited bounded context, plus at most two due reminders (Step 4, off by default)."""
-        context = self._prefetch_context(query, session_id=session_id, **kwargs)
+        briefing = self._briefing(query, session_id=session_id)
+        if briefing:
+            room = self._max_context_chars - len(briefing) - 2
+            context = self._prefetch_context(query, session_id=session_id, budget=room, header=False, **kwargs)
+            context = f"{briefing}\n\n{context}" if context else briefing
+        else:
+            context = self._prefetch_context(query, session_id=session_id, **kwargs)
         self._record_delivery(query, context)
         reminders = self._reminders(query, kwargs)
         return f"{context}\n\n{reminders}" if context and reminders else context or reminders
+
+    def _briefing(self, query: str, *, session_id: str = "") -> str:
+        """M-4: at a worker session's first recall, the most relevant current facts from the main profile, capped.
+
+        ``""`` for any other session, after the first recall, without ``SEVERIAN_WORKER_BRIEFING_PROFILE``, or when the
+        worker is that profile. Reads only the main profile's own scope in the worker's own tenant. A failure costs the
+        briefing, never the recall.
+        """
+        if self._briefed or not is_worker_session(self._platform):
+            return ""
+        self._briefed = True
+        profile = briefing_profile()
+        scope = self._require_scope()
+        if not profile or profile == scope.profile_id or not isinstance(query, str) or not query.strip():
+            return ""
+        if session_id and session_id != self._session_id:
+            return ""
+        main = Scope(tenant_id=scope.tenant_id, profile_id=profile, collection_id="profile", agent_id=profile,
+                     session_id="shared")
+        try:
+            hits = self._service.search(main, query=query, limit=5)
+            block = self._service.assemble_context(main, hits, max_chars=briefing_chars(), query=query) if hits else ""
+        except Exception:
+            logger.warning("severian worker briefing failed; recalling without it", exc_info=True)
+            return ""
+        return f"{BRIEFING_HEADER.format(profile=profile)}\n{block}" if block else ""
 
     def _record_delivery(self, query: str, context: str) -> None:
         """M-5: note what this recall handed over (ids and counts). Never lets a failure reach the recall."""
@@ -629,14 +673,18 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
                 "severian recall stages_ms=%s total_ms=%s", record["stages_ms"], record["total_ms"]
             )
 
-    def _prefetch_recall(self, query: str, *, session_id: str = "", **kwargs: Any) -> str:
+    def _prefetch_recall(
+        self, query: str, *, session_id: str = "", budget: int | None = None, header: bool = True, **kwargs: Any
+    ) -> str:
         """Search and return source-cited bounded context.
 
         The context is assembled from search hits using the service's
         context assembler. ``limit`` (default 10) bounds the result
         count; ``derive`` (default False) controls whether derivation
-        runs before search.
+        runs before search. ``budget`` (M-4) is the room left after a worker's briefing, and ``header`` (M-3) whether
+        this block states that it is data (the briefing above it already has).
         """
+        room = self._max_context_chars if budget is None else budget
         scope = self._require_scope()
         if session_id and session_id != self._session_id:
             raise ScopeNotEstablishedError("prefetch session does not match active scope")
@@ -683,32 +731,35 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
             return self._service.assemble_context(
                 scope,
                 session_hits,
-                max_chars=self._max_context_chars,
+                max_chars=room,
                 query=query,
+                header=header,
             ) if session_hits else ""
 
-        header = "[Profile bootstrap reference — Current system and user instructions take priority.]\n"
-        session_budget = max(0, self._max_context_chars // 2)
+        statement = header
+        bootstrap_header = "[Profile bootstrap reference — Current system and user instructions take priority.]\n"
+        session_budget = max(0, room // 2)
         session_context = self._service.assemble_context(
             scope,
             session_hits,
             max_chars=session_budget,
             query=query,
+            header=statement,
         ) if session_hits else ""
         separator = "\n\n" if session_context else ""
-        bootstrap_budget = self._max_context_chars - len(session_context) - len(separator) - len(header)
+        bootstrap_budget = room - len(session_context) - len(separator) - len(bootstrap_header)
         if bootstrap_budget <= 0:
-            return session_context[:self._max_context_chars]
+            return session_context[:room]
         bootstrap_context = self._service.assemble_context(
             bootstrap_scope,
             bootstrap_hits,
             max_chars=bootstrap_budget,
             query=query,
-            header=not session_context,  # M-3: the data statement once, at the top of what is handed over
+            header=statement and not session_context,  # M-3: the data statement once, at the top
         )
         if not bootstrap_context:
             return session_context
-        return f"{session_context}{separator}{header}{bootstrap_context}"[:self._max_context_chars]
+        return f"{session_context}{separator}{bootstrap_header}{bootstrap_context}"[:room]
 
     def sync_turn(
         self,
@@ -802,6 +853,11 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
                     {
                         "content": {"type": "string", "minLength": 1},
                         "source": {"type": "object", "default": {}},
+                        "finding": {
+                            "type": "boolean",
+                            "default": False,
+                            "description": "In a worker session: true keeps this as a finding of the current task.",
+                        },
                     },
                     ["content"],
                 ),
@@ -977,8 +1033,10 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
             return _encode_tool_result({"hits": entries})
 
         if tool_name == "severian_ingest":
-            if set(arguments) - {*_SCOPE_DIMS, "content", "source"}:
+            if set(arguments) - {*_SCOPE_DIMS, "content", "source", "finding"}:
                 return _encode_tool_result({"error": "invalid arguments"})
+            if not isinstance(arguments.get("finding", False), bool):
+                return _encode_tool_result({"error": "finding must be true or false"})
             content = arguments.get("content")
             if not isinstance(content, str) or not content.strip():
                 return _encode_tool_result({"error": "content must not be empty"})
@@ -987,6 +1045,8 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
                 return _encode_tool_result({"error": "source must be an object"})
             source = dict(source_value)
             source.setdefault("provider", self.PROVIDER_NAME)
+            if arguments.get("finding"):
+                mark_finding(source)  # M-4: a worker's marked finding, with its kanban task
             # M-1: the agent wrote this itself; a ``source`` key cannot say otherwise.
             view = self._service.ingest_observation(scope, content=content, source=source, origin=ASSISTANT)
             return _encode_tool_result({
