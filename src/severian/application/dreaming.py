@@ -723,9 +723,10 @@ def triage(
         if kind is None:
             continue
         if kind == CONTRADICT and (saved[a_idx] or saved[b_idx]):
-            # 0.6.10: a saved conversation message is a record of what was said, not a claim. Two such records
-            # that share most of their words are a repeat (Sahil's review of 20 flagged pairs: all "both true",
-            # the same message saved twice or with a little more), never a contradiction.
+            # 0.6.10: a saved conversation message is a record of what was said, not a claim, so it contradicts
+            # nothing: two near-copies are a repeat (the owner's review of 20 flagged pairs: all "both true", the
+            # same message saved twice or with a little more). What the message claims is still checked, through
+            # the facts drawn from it, which are not saved messages.
             kind = COMPATIBLE
         if kind == CONTRADICT and not set(memories[a_idx].source_observation_ids).isdisjoint(
             memories[b_idx].source_observation_ids

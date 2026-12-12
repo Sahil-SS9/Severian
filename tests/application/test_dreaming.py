@@ -357,3 +357,15 @@ def test_two_plain_facts_still_contradict() -> None:
     facts = [_derived("the office address is 10 downing street", "o1", kind="fact"),
              _derived("the office address is 20 downing street", "o2", kind="fact")]
     assert [v for v in triage(facts).verdicts if v.kind == CONTRADICT]
+
+
+def test_a_saved_message_never_contradicts_a_fact_but_its_own_fact_still_does() -> None:
+    """A message is checked through the fact drawn from it, never as a claim of its own."""
+    from severian.application.dreaming import CONTRADICT, triage
+
+    fact = _derived("the office address is 10 downing street", "o1", kind="fact")
+    message = _derived("[USER] the office address is 20 downing street", "o2", kind="fact")
+    drawn = _derived("the office address is 20 downing street", "o2", kind="fact")
+    assert not [v for v in triage([fact, message]).verdicts if v.kind == CONTRADICT]
+    assert [v for v in triage([fact, message, drawn]).verdicts
+            if v.kind == CONTRADICT and {v.memory_a_id, v.memory_b_id} == {fact.id, drawn.id}]
