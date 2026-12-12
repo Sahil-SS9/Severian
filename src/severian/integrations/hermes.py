@@ -282,7 +282,7 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
     """
 
     PROVIDER_NAME = "severian"
-    PROVIDER_VERSION = "0.6.8"
+    PROVIDER_VERSION = "0.6.9"
 
     def __init__(
         self,

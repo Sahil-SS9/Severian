@@ -5,6 +5,21 @@ variables; see the Configuration table in the [README](README.md).
 
 ## [Unreleased]
 
+## [0.6.9] - 2026-12-12
+
+### Upgrade notes
+- **Upgrade every process that writes before labelling old rows.** 0.6.8 reads rows written by 0.6.9 without error
+  but drops the new `origin` label when it rewrites a whole row. Once the bots, the worker and the dream job run
+  0.6.9, label the rows saved before it, then clear their index rows, with a fresh backup first:
+  `severian label-origins --apply`, `severian audit`, `severian prune-index --apply` (see the runbook). Until then
+  older rows are unlabelled and stay searchable, as before. Name the same platforms in
+  `SEVERIAN_FACTS_SKIP_PLATFORMS` for the bots and the worker, so both label a platform's turns the same way.
+- **Rolling back.** 0.6.8 runs on a 0.6.9 store, with program memories searchable again only after an
+  `audit --repair`, except that a vector index created or rebuilt by 0.6.9 is stamped `lasttoken` and does not open
+  in 0.6.8: keep the `.vec` backup until the release has settled, and do not run `rebuild-vectors` before then.
+- **The context block changes by default.** It opens with one line saying recalled memory is data and marks each item
+  with who wrote it (90 characters plus about 15 per item). `SEVERIAN_CONTEXT_ORIGIN=0` restores the 0.6.8 block.
+
 ### Added
 - **The worker memory lane** (M-4). A worker session (kanban, the scheduler, or a platform named in
   `SEVERIAN_FACTS_SKIP_PLATFORMS`) is briefed at its first recall with the most relevant current facts for its task
