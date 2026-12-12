@@ -307,3 +307,22 @@ def test_consolidation_preflight_aborts_before_any_write() -> None:
         active = repo.list_memories(scope)
         assert len(active) == 2
         assert repo.get_memory(scope, older.id).superseded_by_id is None
+
+
+def _derived(content: str, *sources: str, kind: str = "user_fact"):  # type: ignore[no-untyped-def]
+    from severian.domain.models import Memory
+
+    return Memory(scope=_scope(), kind=kind, content=content, source_observation_ids=list(sources),
+                  model_id="m", prompt_version="v", confidence=1.0)
+
+
+def test_facts_from_one_message_never_contradict() -> None:
+    """0.6.10 (Trial 1): one message naming several things ("repos A and B", "close items 1 and 2") yields facts
+    that differ in one value. They were said together, so they are true together: never a contradiction pair."""
+    from severian.application.dreaming import CONTRADICT, triage
+
+    together = [_derived("The user has a repo named Memlock.", "o1"),
+                _derived("The user has a repo named Toolaria.", "o1")]
+    assert not [v for v in triage(together).verdicts if v.kind == CONTRADICT]
+    apart = [_derived("The user selected option 1.", "o1"), _derived("The user selected option 2.", "o2")]
+    assert [v for v in triage(apart).verdicts if v.kind == CONTRADICT]  # a later message can change a choice

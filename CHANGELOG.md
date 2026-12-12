@@ -16,6 +16,10 @@ variables; see the Configuration table in the [README](README.md).
   `--program-sessions FILE` (session ids, one a line; for Hermes, the sessions recorded with source `tool`), a `person`
   row from one of those sessions is corrected to `program`, audited as `origin.correct`. A judged label changes no
   other way. On a copy of the live store: 15,988 imported rows labelled (2,439 `program`), 313 turns corrected.
+- **Facts from one message are never flagged as contradicting each other.** One message naming several things ("repos
+  A and B", "close items 1 and 2") yields facts that differ in one value; the dreaming pass flagged them as
+  contradictions. They were said together, so they are true together; a later message can still contradict either.
+  On the live store this was 34 of the 41 flagged user-fact pairs.
 
 ## [0.6.9] - 2026-12-12
 

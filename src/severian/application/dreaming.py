@@ -708,6 +708,12 @@ def triage(
         )
         if kind is None:
             continue
+        if kind == CONTRADICT and not set(memories[a_idx].source_observation_ids).isdisjoint(
+            memories[b_idx].source_observation_ids
+        ):
+            # 0.6.10: facts derived from one message ("repos A and B", "close items 1 and 2") were said together,
+            # so they are true together. A later message can still contradict either of them.
+            kind = COMPATIBLE
         if kind == CONTRADICT:
             # A value-bearing difference is a contradiction only when one value changes inside ONE
             # shared statement (dreamtriage.value_edits). Anything else can be true together. The
