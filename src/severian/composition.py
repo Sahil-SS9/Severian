@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from severian.application.anticipation import CueGenerator, anticipation_enabled
+from severian.application.anticipation import CueGenerator, cues_enabled
 from severian.application.derivation import DerivationService
 from severian.application.extraction import EntityExtractionService
 from severian.application.ingestion import IngestionService
@@ -141,11 +141,11 @@ def _compose(
     projection = ProjectionCoordinator(repository, lexical, vector)
     extraction = EntityExtractionService(repository)
     # The service's own derivation (used by search(derive=True), i.e. possibly on the chat path) never
-    # generates cues; only the background worker's derivation does (Step 4, SEVERIAN_ANTICIPATION).
+    # generates cues; only the background worker's derivation does (Step 4, SEVERIAN_ANTICIPATION_CUES).
     derivation = DerivationService(
         repository,
         extraction=extraction,
-        cue_generator=CueGenerator.from_env().generate if anticipation_enabled() else None,
+        cue_generator=CueGenerator.from_env().generate if cues_enabled() else None,
         # Round 2 idea 1: only the worker's background fact pass calls this model.
         fact_extractor=_fact_source() if user_facts_enabled() else None,
         # Handoff 1: close the memories a newer fact replaces (SEVERIAN_TRUTH_RESOLUTION; off by default).

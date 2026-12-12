@@ -21,6 +21,12 @@ variables; see the Configuration table in the [README](README.md).
   contradictions. They were said together, so they are true together; a later message can still contradict either.
   On the live store this was 34 of the 41 flagged user-fact pairs.
 
+### Changed
+- **Reminders switch on without cues.** `SEVERIAN_ANTICIPATION` now turns on instructions-for-later and their
+  reminders only; cue generation (a model call per memory) also needs `SEVERIAN_ANTICIPATION_CUES=1`. Cues lost
+  multi-step answers (13 -> 8 of 17) and made saving 14x slower in their October test, so they stay off while
+  reminders are tested and used on their own. A store that never set `SEVERIAN_ANTICIPATION` sees no change.
+
 ## [0.6.9] - 2026-12-12
 
 ### Upgrade notes

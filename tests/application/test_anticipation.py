@@ -489,3 +489,35 @@ def test_cue_weight_raises_the_score_of_the_cued_memory(tmp_path, monkeypatch):
         scores[weight] = next((r.fused_score for r in results if r.memory.content == "Alice likes green tea"), 0.0)
         bundle.close()
     assert scores["1.0"] > scores["0"]
+
+
+# -- 0.6.10: reminders without cues ----------------------------------------------------------------------------------
+
+
+def test_reminders_alone_do_not_generate_cues(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cues failed their October test (multi-step answers 13 -> 8 of 17; saving 14x slower) and stay off; reminders
+    are tested on their own. So SEVERIAN_ANTICIPATION switches reminders on; cues also need
+    SEVERIAN_ANTICIPATION_CUES."""
+    monkeypatch.delenv("SEVERIAN_ANTICIPATION_CUES", raising=False)
+    monkeypatch.setenv("SEVERIAN_ANTICIPATION", "1")
+    bundle = build_bundle(database=tmp_path / "a.db", fts=tmp_path / "a.fts", vectors=tmp_path / "a.vec")
+    try:
+        assert bundle.derivation._cue_generator is None
+    finally:
+        bundle.close()
+    monkeypatch.setenv("SEVERIAN_ANTICIPATION_CUES", "1")
+    bundle = build_bundle(database=tmp_path / "b.db", fts=tmp_path / "b.fts", vectors=tmp_path / "b.vec")
+    try:
+        assert bundle.derivation._cue_generator is not None
+    finally:
+        bundle.close()
+
+
+def test_cues_need_anticipation_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SEVERIAN_ANTICIPATION", raising=False)
+    monkeypatch.setenv("SEVERIAN_ANTICIPATION_CUES", "1")
+    bundle = build_bundle(database=tmp_path / "c.db", fts=tmp_path / "c.fts", vectors=tmp_path / "c.vec")
+    try:
+        assert bundle.derivation._cue_generator is None
+    finally:
+        bundle.close()

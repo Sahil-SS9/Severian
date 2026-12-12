@@ -40,6 +40,7 @@ __all__ = [
     "MAX_CUES",
     "MAX_REMINDERS",
     "anticipation_enabled",
+    "cues_enabled",
     "clean_cues",
     "extract_trigger",
     "match_due",
@@ -54,9 +55,19 @@ _TRUE = {"1", "true", "yes", "on"}
 
 
 def anticipation_enabled(env: Mapping[str, str] | None = None) -> bool:
-    """True when ``SEVERIAN_ANTICIPATION`` is switched on (default off)."""
+    """True when ``SEVERIAN_ANTICIPATION`` is switched on (default off): instructions for later get a trigger, and
+    the ones that fit a turn come back as reminders."""
     values = os.environ if env is None else env
     return values.get("SEVERIAN_ANTICIPATION", "").strip().casefold() in _TRUE
+
+
+def cues_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """True when cues are generated too: ``SEVERIAN_ANTICIPATION_CUES`` on top of ``SEVERIAN_ANTICIPATION``.
+
+    0.6.10 split cues off reminders: cues (one model call per memory) lost multi-step answers 13 -> 8 of 17 and made
+    saving 14x slower in their October test, so they stay off unless asked for on their own."""
+    values = os.environ if env is None else env
+    return anticipation_enabled(values) and values.get("SEVERIAN_ANTICIPATION_CUES", "").strip().casefold() in _TRUE
 
 
 # -- cues -----------------------------------------------------------------------------------
