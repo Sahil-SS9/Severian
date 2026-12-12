@@ -1483,6 +1483,32 @@ def label_origins(
     _emit({"format": "severian-label-origins-v1", "store": kind, **result})
 
 
+@cli.command("recall-ledger")
+def recall_ledger(
+    storage: str | None = typer.Option(None, "--storage", help="A folder holding severian.db (SQLite)."),
+    dsn: str | None = typer.Option(None, "--dsn", help="A PostgreSQL DSN."),
+    days: int = typer.Option(7, "--days", min=1, help="How many days back to count."),
+    scratch: Path | None = typer.Option(
+        None, "--scratch", help="Where a cold SQLite store's private copy is made (default: the user's cache folder)."
+    ),
+) -> None:
+    """What recall handed over and how much of it replies used (M-5, SEVERIAN_RECALL_LEDGER). Reads only.
+
+    Counts only: recalls, items handed over, items the following reply cited by id or reused a run of words from,
+    overall and per profile. Prints one JSON object. Exit code 2 on a refusal.
+    """
+    from severian.infrastructure.backfill_memory_sources import NoStore, named_store
+    from severian.infrastructure.recall_report import report
+
+    try:
+        kind, target = named_store(storage, dsn)
+        result = report(kind, target, days=days, scratch=scratch)
+    except NoStore as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(code=2) from error
+    _emit({"format": "severian-recall-ledger-v1", "store": kind, **result})
+
+
 @cli.command("audit")
 def audit(
     database: Path = typer.Option(..., "--database"),

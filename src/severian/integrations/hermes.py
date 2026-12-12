@@ -30,6 +30,7 @@ import json
 import logging
 import os
 import threading
+import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from pathlib import Path
@@ -41,6 +42,7 @@ from severian.application.anticipation import MAX_REMINDERS
 from severian.application.derivation import DerivationGateway
 from severian.application.eventtime import parse_time
 from severian.application.note_listing import InvalidCursorError
+from severian.application.recallledger import delivered_items, query_hash, recall_ledger_enabled, used_items
 from severian.application.retrieval import RecallClock, query_vectors_cached, recall_clock
 from severian.application.service import SEARCH_VIEWS, MemoryService
 from severian.application.userfacts import turn_origin
@@ -296,6 +298,8 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
         self._session_id: str | None = None
         # Step 4: reminders already shown in the current session (memory ids), so none repeats.
         self._reminded: set[str] = set()
+        # M-5 (SEVERIAN_RECALL_LEDGER): the last block handed over in this session, until the turn that follows it.
+        self._last_delivery: tuple[str, list[tuple[str, str]]] | None = None
         # R-9: the stage timings of the last recall (milliseconds only), read by tools and probes.
         self.last_recall_timings: dict[str, Any] | None = None
         self._derived_scope = False
@@ -537,8 +541,40 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
     def prefetch(self, query: str, *, session_id: str = "", **kwargs: Any) -> str:
         """Source-cited bounded context, plus at most two due reminders (Step 4, off by default)."""
         context = self._prefetch_context(query, session_id=session_id, **kwargs)
+        self._record_delivery(query, context)
         reminders = self._reminders(query, kwargs)
         return f"{context}\n\n{reminders}" if context and reminders else context or reminders
+
+    def _record_delivery(self, query: str, context: str) -> None:
+        """M-5: note what this recall handed over (ids and counts). Never lets a failure reach the recall."""
+        self._last_delivery = None
+        if not context or not self._writes_enabled or not recall_ledger_enabled():
+            return
+        items = delivered_items(context)
+        if not items:
+            return
+        recall_id = str(uuid.uuid4())
+        metadata = {"ids": [cited for cited, _text in items], "items": len(items), "chars": len(context),
+                    "query_sha": query_hash(query), "session": self._session_id or ""}
+        try:
+            self._service.record_recall(self._require_scope(), action="recall.delivered", recall_id=recall_id,
+                                        metadata=metadata)
+        except Exception:
+            logger.warning("severian recall ledger: could not record a delivery", exc_info=True)
+            return
+        self._last_delivery = (recall_id, items)
+
+    def _record_use(self, reply: str) -> None:
+        """M-5: after the turn, note which delivered items the reply used. Never lets a failure reach the turn."""
+        delivery, self._last_delivery = self._last_delivery, None
+        if delivery is None or not recall_ledger_enabled():
+            return
+        recall_id, items = delivery
+        try:
+            self._service.record_recall(self._require_scope(), action="recall.used", recall_id=recall_id,
+                                        metadata={"used": used_items(reply, items), "delivered": len(items)})
+        except Exception:
+            logger.warning("severian recall ledger: could not record use", exc_info=True)
 
     def _reminders(self, query: str, kwargs: Mapping[str, Any]) -> str:
         """Instructions-for-later that fit this turn: at most 2, each shown once per session, logged."""
@@ -717,6 +753,7 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
         # line, Hermes's own notices in the user's seat): ``program``; any other turn: ``person``.
         origin = turn_origin(content, source, conversation=True)
         self._service.ingest_observation(scope, content=content, source=source, origin=origin)
+        self._record_use(assistant_content)
 
     # -- tools ------------------------------------------------------------
 

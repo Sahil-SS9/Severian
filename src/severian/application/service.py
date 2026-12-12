@@ -489,6 +489,13 @@ class MemoryService:
         # ``NotFoundError`` from the storage layer.
         return self._repository.get_observation(scope, observation_id)
 
+    def record_recall(self, scope: Scope, *, action: str, recall_id: str, metadata: Mapping[str, Any]) -> None:
+        """M-5 (SEVERIAN_RECALL_LEDGER): one ``recall.delivered`` or ``recall.used`` audit row. Ids and counts only;
+        the caller never passes memory text or the question."""
+        if action not in {"recall.delivered", "recall.used"}:
+            raise ValueError(f"not a recall ledger action: {action!r}")
+        self._repository.append_audit(scope, action, recall_id, dict(metadata))
+
     def count_memories(self, scope: Scope) -> int:
         """How many memories the scope holds: the cheap test a bootstrap search is worth running (R-8)."""
         return self._repository.count_memories(scope)
