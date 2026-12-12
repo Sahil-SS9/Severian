@@ -5,6 +5,8 @@ variables; see the Configuration table in the [README](README.md).
 
 ## [Unreleased]
 
+## [0.6.10] - 2026-12-13
+
 ### Fixed
 - **A session Hermes runs for a third-party tool is labelled a program's.** `hermes chat --source tool` (Hermes's own
   convention for integrations) sets `HERMES_SESSION_SOURCE=tool` for the run; the provider now labels its turns
@@ -13,35 +15,49 @@ variables; see the Configuration table in the [README](README.md).
 - **`severian label-origins` labels imported history and corrects a tool's sessions.** Rows still `unknown` are
   judged again: history imported from the old memory system (`[Mnemosyne …] [USER] …`) is judged by the live turn
   rules, so an imported Hermes notice is `program` and leaves search, and `[ASSISTANT]` rows are the assistant's. With
-  `--program-sessions FILE` (session ids, one a line; for Hermes, the sessions recorded with source `tool`), a `person`
-  row from one of those sessions is corrected to `program`, audited as `origin.correct`. A judged label changes no
-  other way. On a copy of the live store: 15,988 imported rows labelled (2,439 `program`), 313 turns corrected.
+  `--program-sessions FILE` (`tenant<TAB>profile<TAB>session id` lines; for Hermes, the sessions recorded with source
+  `tool`), a `person` row from one of those sessions, in that tenant and profile, is corrected to `program`, audited as
+  `origin.correct`. Any other line refuses the whole file, and the general rules never relabel a `person` row on their
+  own. A memory follows its sources' labels as they are now, so an interrupted correction completes on the next run,
+  and the assistant's lines in a tool's session are corrected with it; a memory someone revised is left as it is.
+  Every `origin.*` audit row lists the rows it changed (label before and after, and why), and each changed row records
+  which audit changed it last. The run names its own audit ids (never inferred from what else appeared in the store),
+  `--record FILE` writes each one to FILE before its transaction runs, `--revert AUDIT_ID` puts back exactly one audit
+  row's changes, and `--revert-record FILE` puts back every correction a record names (dry run unless `--apply`;
+  audited as `origin.revert`; a row is put back only while that audit is still its last change). The dry run counts
+  memories to label and correct as well as observations. A judged label changes no other way. On a copy of the live
+  store: 15,988 imported rows labelled (2,439 `program`), 313 turns corrected.
+- **A program's turn is never sent to the facts model.** A turn saved as `program` (a tool's session) gets no fact
+  job, a revised program turn gets none either, and a job queued before a turn was relabelled skips it.
 - **Facts from one message are never flagged as contradicting each other.** One message naming several things ("repos
   A and B", "close items 1 and 2") yields facts that differ in one value; the dreaming pass flagged them as
-  contradictions. They were said together, so they are true together; a later message can still contradict either.
-  On the live store this was 34 of the 41 flagged user-fact pairs.
+  contradictions. They were said together, so they are true together; a later message can still contradict either,
+  and so can a fact with evidence of its own besides that message. On the live store this was 34 of the 41 flagged
+  user-fact pairs.
 - **A saved conversation message is never flagged as contradicting another.** A memory that is a copy of what was
-  said (`user:` / `assistant:` lines, a tool's `delegated task:` turn, a message imported from the old memory system)
-  is a record, not a claim; two such records sharing most of their words are a repeat. Reviewed by the owner: all 20
-  of a sample were "both true", the same message saved twice or with a little more. Plain facts still contradict.
-  On a copy of the live store, with this release's labels applied: flagged pairs 200 -> 15 (1,241 before 0.6.10).
+  said (a message unit, or text opening with `user:` / `assistant:` lines, a tool's `delegated task:` turn, or a
+  message imported from the old memory system) is a record, not a claim; two such records sharing most of their words
+  are a repeat. Only a leading prefix counts: a tag inside a claim does not. Reviewed by the owner: all 20 of a sample
+  were "both true", the same message saved twice or with a little more. Plain facts still contradict. On a copy of the
+  live store, with this release's labels applied: flagged pairs 200 -> 15 (1,241 before 0.6.10).
 
 ### Added
 - **`severian annotate-memories`** gives memories saved before a switch went on what that switch derives for new ones:
   `--event-time` the time a memory describes (`SEVERIAN_EVENT_TIME`), read against when its message was written, and
   `--triggers` the reminder trigger of an instruction for later (`SEVERIAN_ANTICIPATION`). Same rules as the write
   path, no model; message units, maintenance markers and program-written memories are left alone; only empty fields
-  are filled, in short audited transactions (`memory.annotate`). Dry run by default. Store method:
-  `annotate_memories` on both backends.
+  are filled (an end date already set is never overwritten), in short audited transactions (`memory.annotate`). Dry
+  run by default. Store method: `annotate_memories` on both backends.
 
 ### Performance
 - **The nightly dreaming pass is three times faster with the same results.** The contradiction scan built every
   MinHash candidate pair (52 million on a copy of the live store) and scored each one. It now never builds a pair whose
   Jaccard cannot reach the threshold it acts on (Jaccard is at most the ratio of the two token counts), hashes each
   word once per pass instead of once per memory, scores without building the union set, and streams the pairs. The
-  duplicate step gets the same pruning at its own threshold. On the copy (28,593 memories): consolidate 541 s -> 175 s,
-  curate 214 s -> 71 s, peak memory 6.7 GB -> 3.0 GB; every verdict and duplicate group identical (sha256 of the full
-  ordered lists).
+  duplicate step gets the same pruning at its own threshold. The bound divides exactly as the final score does, so it
+  is exact for any threshold a caller sets, and copies of one memory are paired batch by batch. On the copy (28,593
+  memories): consolidate 541 s -> 175 s, curate 214 s -> 71 s, peak memory 6.7 GB -> 3.0 GB; every verdict and
+  duplicate group identical (sha256 of the full ordered lists).
 
 ### Changed
 - **Reminders switch on without cues.** `SEVERIAN_ANTICIPATION` now turns on instructions-for-later and their
