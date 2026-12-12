@@ -6,6 +6,11 @@ variables; see the Configuration table in the [README](README.md).
 ## [Unreleased]
 
 ### Fixed
+- **Truth resolution reads each memory's text once per pass** (`SEVERIAN_TRUTH_RESOLUTION`). Deciding which saved
+  memories a new fact might replace re-read the claim text of every memory in the scope twice per new fact. On a copy
+  of the largest live scope (79,797 memories) one call fell from 31.7 s to 18.0 s (median of 5, same load window);
+  what remains is reading each distinct text once. The decisions are unchanged: a seeded pool of 300 memories closes
+  exactly the same memories, with and without the model, as the previous rule (R-10).
 - **The Qwen3-Embedding-0.6B space is labelled with the pooling the model uses (`lasttoken`), not `mean`.** Only
   the label was wrong; the vectors are unchanged. The label is part of the store's embedding fingerprint, so a store
   written before this release (stamped `mean`) is accepted as the same space, for this one model only, and its stamp

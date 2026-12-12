@@ -141,7 +141,10 @@ def _tokens(text: str) -> set[str]:
 
 
 def _related(new_text: str, old_text: str) -> bool:
-    a, b = _tokens(new_text), _tokens(old_text)
+    return _related_words(_tokens(new_text), _tokens(old_text))
+
+
+def _related_words(a: set[str] | frozenset[str], b: set[str] | frozenset[str]) -> bool:
     shared = a & b
     if len(shared) >= 2:
         return True
@@ -350,6 +353,10 @@ class TruthResolver:
         self._log_path = Path(log_path) if log_path else None
         self.closed = 0
         self._seen: dict[tuple[str, str], tuple[datetime | None, str]] = {}
+        # R-10: what the pairing rule needs from each memory's text, read once per pass (``resolve`` resets it).
+        self._readings: dict[str, Reading] = {}
+        self._slots: dict[str, frozenset[str]] = {}
+        self._words: dict[str, frozenset[str]] = {}
 
     @classmethod
     def from_env(cls, repository: Any, env: Mapping[str, str] | None = None) -> TruthResolver:
@@ -395,6 +402,7 @@ class TruthResolver:
     def resolve(self, scope: Scope, new_memories: Sequence[Memory]) -> list[Closure]:
         """Close what ``new_memories`` replace (and what already replaces them). Never raises."""
         done: list[Closure] = []
+        self._readings, self._slots, self._words = {}, {}, {}
         try:
             wanted = [m for m in new_memories if m.valid_until is None and self._worth_checking(m)]
             if not wanted:
@@ -408,20 +416,46 @@ class TruthResolver:
                 done += self._backward(scope, memory, pool, gone)
         except Exception:  # truth resolution is optional: whatever goes wrong, nothing is closed by it
             logger.warning("truth resolution failed; leaving facts open", exc_info=True)
+        finally:
+            self._readings, self._slots, self._words = {}, {}, {}  # a pass's readings are not kept between passes
         return done
 
     def _worth_checking(self, memory: Memory) -> bool:
-        reading = read_fact(memory.content)
+        reading = self._reading(memory.content)
         return bool(reading.claims or reading.endings) or (self.model is not None and memory.kind == FACT_KIND)
 
     def _plausible(self, new: Memory, other: Memory) -> bool:
-        """A cheap superset of the pairs ``decide`` can act on: lets us skip looking up times for the rest."""
-        a, b = read_fact(new.content), read_fact(other.content)
-        a_slots = {c.slot for c in a.claims} | {s for e in a.endings for s in e.slots}
-        b_slots = {c.slot for c in b.claims} | {s for e in b.endings for s in e.slots}
-        if a_slots & b_slots:
+        """A cheap superset of the pairs ``decide`` can act on: lets us skip looking up times for the rest.
+
+        Each text's slots and words are read once per pass (R-10: reading them on every call was 95% of a pass).
+        """
+        if self._slots_of(new.content) & self._slots_of(other.content):
             return True
-        return self.model is not None and new.kind == other.kind == FACT_KIND and _related(new.content, other.content)
+        return (
+            self.model is not None
+            and new.kind == other.kind == FACT_KIND
+            and _related_words(self._words_of(new.content), self._words_of(other.content))
+        )
+
+    def _reading(self, text: str) -> Reading:
+        reading = self._readings.get(text)
+        if reading is None:
+            reading = self._readings[text] = read_fact(text)
+        return reading
+
+    def _slots_of(self, text: str) -> frozenset[str]:
+        slots = self._slots.get(text)
+        if slots is None:
+            reading = self._reading(text)
+            slots = frozenset({c.slot for c in reading.claims} | {s for e in reading.endings for s in e.slots})
+            self._slots[text] = slots
+        return slots
+
+    def _words_of(self, text: str) -> frozenset[str]:
+        words = self._words.get(text)
+        if words is None:
+            words = self._words[text] = frozenset(_tokens(text))
+        return words
 
     def _forward(self, scope: Scope, new: Memory, pool: Sequence[Memory], gone: set[str]) -> list[Closure]:
         new_time = self._time(scope, new)

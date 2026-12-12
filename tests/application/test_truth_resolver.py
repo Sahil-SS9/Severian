@@ -455,3 +455,122 @@ def test_every_decision_is_written_to_the_log_when_asked(tmp_path, monkeypatch):
     assert row["method"] == "rule" and row["slot"] == "home"
     assert any("Miso" in line["old_text"] and "Clover" in line["new_text"] for line in added)
     bundle.close()
+
+
+# -- R-10: each memory's claim text is read once per pass; the decisions do not change -------------------------------
+
+import hashlib  # noqa: E402
+import random  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+from severian.application import truthresolution  # noqa: E402
+from severian.application.userfacts import FACT_KIND  # noqa: E402
+
+_PLACES = ["Brighton", "Leeds", "Bath", "York", "Hull", "Derby", "Truro", "Ely"]
+_FIRMS = ["Acme", "Globex", "Initech", "Umbrella", "Hooli"]
+_LINES = (
+    [f"I live in {p}." for p in _PLACES]
+    + [f"I moved to {p} last week." for p in _PLACES]
+    + [f"I no longer live in {p}." for p in _PLACES]
+    + [f"I work at {f}." for f in _FIRMS]
+    + [f"I left {f} and now work at {g}." for f in _FIRMS for g in _FIRMS[:2] if f != g]
+    + ["I am vegetarian.", "I eat meat again.", "My partner is Sam.", "My partner is Alex.", "My phone is 0700 900123."]
+    + ["The meeting notes are in the shared drive.", "We talked about the garden fence and the paint colour.",
+       "My favourite band plays in Leeds tonight.", "I also like walking near Bath at the weekend."]
+)
+
+
+class _Pool:
+    """A repository holding one scope: what TruthResolver reads (memories, source turns) and the closures it writes."""
+
+    def __init__(self, seed: int, size: int) -> None:
+        rng = random.Random(seed)
+        self.memories: list[Memory] = []
+        self.turns: dict[str, SimpleNamespace] = {}
+        self.closed: list[tuple[str, str, datetime]] = []
+        for n in range(size):
+            obs = f"obs-{n}"
+            when = datetime(2026, 1, 1, tzinfo=UTC).replace(day=1 + rng.randrange(28), hour=rng.randrange(24))
+            text = rng.choice(_LINES)
+            self.turns[obs] = SimpleNamespace(source={"timestamp": when.isoformat()}, created_at=when,
+                                              content=f"user: {text}\nassistant: Noted!")
+            self.memories.append(Memory(
+                id=f"m-{n:04d}", scope=SCOPE, kind=FACT_KIND if rng.random() < 0.6 else "observation_summary",
+                content=f"user: {text}\nassistant: Noted!", source_observation_ids=[obs], model_id="t",
+                prompt_version="t", confidence=1.0,
+            ))
+
+    def list_memories(self, scope: Scope) -> list[Memory]:
+        return list(self.memories)
+
+    def get_observation(self, scope: Scope, observation_id: str) -> SimpleNamespace:
+        return self.turns[observation_id]
+
+    def close_memory(self, scope: Scope, memory_id: str, *, valid_until: datetime, replaced_by_id: str) -> bool:
+        self.closed.append((memory_id, replaced_by_id, valid_until))
+        return True
+
+
+def _model(prompt: str) -> str:
+    """A deterministic stand-in for the local model: 'replace' for about a third of the saved facts it is shown."""
+    lines = [line for line in prompt.splitlines() if line.startswith("[")]
+    picks = [{"n": i, "decision": "replace" if hashlib.sha256(line.encode()).digest()[0] % 3 == 0 else "add"}
+             for i, line in enumerate(lines, start=1)]
+    return json.dumps({"decisions": picks})
+
+
+class _Reference(TruthResolver):
+    """Today's pairing rule, word for word: reads both claim texts on every call (the R-10 cost)."""
+
+    def _plausible(self, new: Memory, other: Memory) -> bool:
+        a, b = truthresolution.read_fact(new.content), truthresolution.read_fact(other.content)
+        a_slots = {c.slot for c in a.claims} | {s for e in a.endings for s in e.slots}
+        b_slots = {c.slot for c in b.claims} | {s for e in b.endings for s in e.slots}
+        if a_slots & b_slots:
+            return True
+        return (self.model is not None and new.kind == other.kind == FACT_KIND
+                and truthresolution._related(new.content, other.content))
+
+
+def _run(resolver_class: type[TruthResolver], seed: int, model: object, tmp_path: Path) -> tuple[list, list, list]:
+    pool = _Pool(seed, 300)
+    log = tmp_path / f"{resolver_class.__name__}-{seed}-{model is not None}.jsonl"
+    resolver = resolver_class(pool, model=model, log_path=log)  # type: ignore[arg-type]
+    rng = random.Random(seed + 1)
+    new = rng.sample(pool.memories, 40)
+    closures = [(c.old_id, c.new_id, c.valid_until, c.method, c.slot) for c in resolver.resolve(SCOPE, new)]
+    return closures, pool.closed, log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+@pytest.mark.parametrize("with_model", [False, True])
+def test_r10_resolve_decides_exactly_as_before(seed: int, with_model: bool, tmp_path: Path) -> None:
+    model = _model if with_model else None
+    expected = _run(_Reference, seed, model, tmp_path)
+    assert expected[0], "the seeded pool must exercise at least one closure"
+    assert _run(TruthResolver, seed, model, tmp_path) == expected
+
+
+def test_r10_each_claim_text_is_read_once_per_pass(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Outside ``decide`` (which reads the pair it is asked about), a pass reads each distinct text at most once."""
+    reads: dict[str, int] = {}
+    inside_decide = [0]
+    real_read, real_decide = truthresolution.read_fact, truthresolution.decide
+
+    def counting(text: str):  # type: ignore[no-untyped-def]
+        if not inside_decide[0]:
+            reads[text] = reads.get(text, 0) + 1
+        return real_read(text)
+
+    def deciding(*args, **kwargs):  # type: ignore[no-untyped-def]
+        inside_decide[0] += 1
+        try:
+            return real_decide(*args, **kwargs)
+        finally:
+            inside_decide[0] -= 1
+
+    monkeypatch.setattr(truthresolution, "read_fact", counting)
+    monkeypatch.setattr(truthresolution, "decide", deciding)
+    pool = _Pool(7, 300)
+    TruthResolver(pool).resolve(SCOPE, random.Random(8).sample(pool.memories, 40))  # type: ignore[arg-type]
+    assert reads and max(reads.values()) == 1
