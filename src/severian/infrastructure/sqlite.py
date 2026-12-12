@@ -4,7 +4,7 @@ import hashlib
 import json
 import os
 import sqlite3
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -164,6 +164,8 @@ VALUES (:tenant_id, :profile_id, :collection_id, :agent_id, :session_id, :memory
 # How often add_memory_sources re-reads and retries when the memory's sources moved under it.
 _SOURCE_WRITE_ATTEMPTS = 3
 
+
+_ORIGIN_ACTIONS = frozenset({"origin.label", "origin.correct"})
 
 class StatementDeadline:
     """Stop one SQLite statement when a recall's deadline passes (R-9).
@@ -1469,10 +1471,19 @@ class SQLiteRepository(TaskNoteStore):
         return self.get_memory(scope, memory_id)
 
     def label_origins(
-        self, scope: Scope, *, observations: Mapping[str, str], memories: Mapping[str, str]
+        self,
+        scope: Scope,
+        *,
+        observations: Mapping[str, str],
+        memories: Mapping[str, str],
+        replace: Iterable[str] = ("",),
+        action: str = "origin.label",
     ) -> dict[str, int]:
-        """Set ``origin`` on unlabelled rows of this scope (see the port)."""
+        """Set ``origin`` on rows of this scope whose label is in ``replace`` (see the port)."""
         self._require_scope(scope)
+        if action not in _ORIGIN_ACTIONS:
+            raise ValueError(f"not an origin action: {action!r}")
+        replaceable = {"" if value is None else str(value) for value in replace}
         wanted = {"observation": dict(observations), "memory": dict(memories)}
         for labels in wanted.values():
             for value in labels.values():
@@ -1488,13 +1499,15 @@ class SQLiteRepository(TaskNoteStore):
                             records.c.record_type == record_type,
                             records.c.id == record_id,
                             *self._scope_predicates(scope),
-                            func.coalesce(func.json_extract(records.c.payload, "$.origin"), "") == "",
+                            func.coalesce(func.json_extract(records.c.payload, "$.origin"), "").in_(
+                                sorted(replaceable)
+                            ),
                         )
                         .values(payload=func.json_set(records.c.payload, "$.origin", value))
                     )
                     counts[f"{record_type}s" if record_type == "observation" else "memories"] += result.rowcount
             if counts["observations"] or counts["memories"]:
-                self._insert_audit_in_transaction(connection, scope, "origin.label", scope.collection_id, dict(counts))
+                self._insert_audit_in_transaction(connection, scope, action, scope.collection_id, dict(counts))
         return counts
 
     def close_memory(self, scope: Scope, memory_id: str, *, valid_until: datetime, replaced_by_id: str) -> bool:

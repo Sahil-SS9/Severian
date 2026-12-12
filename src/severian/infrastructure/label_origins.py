@@ -2,14 +2,17 @@
 
 A store must be named (``--storage FOLDER`` or ``--dsn DSN``, or ``SEVERIAN_STORAGE`` / ``SEVERIAN_DSN``); there is
 no default. A dry run reads only: a cold SQLite store is read from a private copy, as ``index-turns`` does. ``--apply``
-labels every active observation and memory that has no label yet, with the rules in ``severian.application.origins``,
-in transactions of at most ``BATCH_ROWS`` rows, each with one ``origin.label`` audit row; a labelled row is never
-relabelled, so a second or interrupted run changes nothing it already did.
+labels every active observation and memory that has no label yet or is ``unknown``, with the rules in
+``severian.application.origins``; with ``--program-sessions`` it also corrects ``person`` rows from the sessions named
+there to ``program``. Each change goes in transactions of at most ``BATCH_ROWS`` rows, each with one ``origin.label``
+or ``origin.correct`` audit row. A judged label is never changed otherwise, so a second or interrupted run changes
+nothing it already did.
 """
 
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -18,18 +21,21 @@ from sqlalchemy.exc import OperationalError
 
 from severian.application.origins import legacy_memory_origin, legacy_observation_origin
 from severian.domain.errors import NotFoundError
-from severian.domain.models import Scope, normalize_origin
+from severian.domain.models import PERSON, PROGRAM, UNKNOWN_ORIGIN, Scope, normalize_origin
 from severian.infrastructure.backfill_memory_sources import NoStore, writable_repository
 from severian.infrastructure.doctor import PrivateCopyError, default_scratch, readable_files
 from severian.infrastructure.postgresql import PostgreSQLBackend
 from severian.infrastructure.sqlite import SQLiteRepository
 
-__all__ = ["BATCH_ROWS", "describe", "plan_scope", "run"]
+__all__ = ["BATCH_ROWS", "ScopePlan", "describe", "plan_scope", "read_program_sessions", "run"]
 
 #: Rows labelled per transaction. One transaction per scope held the live store's write lock for 46.8 s on its largest
 #: scope (112,799 rows; P3-R2); at about 0.4 ms a row this keeps each one under half a second, so the bots' writes wait
 #: at most that long. A batch is safe to repeat: a labelled row is never relabelled.
 BATCH_ROWS = 1000
+
+#: Labels a later run may refine: none yet, or one an earlier release could not judge.
+_REFINABLE = ("", UNKNOWN_ORIGIN)
 
 _SCOPES = sa_text(
     "SELECT DISTINCT tenant_id, profile_id, collection_id, agent_id, session_id FROM records "
@@ -37,16 +43,46 @@ _SCOPES = sa_text(
 )
 
 
-def plan_scope(repository: Any, scope: Scope) -> tuple[dict[str, str], dict[str, str], Counter[str]]:
-    """The labels one scope's unlabelled active rows would get, and every active memory's origin after them.
+@dataclass
+class ScopePlan:
+    """One scope's planned changes: labels (rows unlabelled or ``unknown``) and corrections (``person`` rows from a
+    session named as a program's), and every active memory's origin after both."""
 
-    A memory whose source observation is no longer active (a corrected turn) reads that observation's own label, or
-    judges it by the same rules, so a memory is never labelled from a guess about a row that was not looked at.
+    label_observations: dict[str, str] = field(default_factory=dict)
+    label_memories: dict[str, str] = field(default_factory=dict)
+    correct_observations: dict[str, str] = field(default_factory=dict)
+    correct_memories: dict[str, str] = field(default_factory=dict)
+    after: Counter[str] = field(default_factory=Counter)
+
+
+def plan_scope(repository: Any, scope: Scope, program_sessions: frozenset[str] = frozenset()) -> ScopePlan:
+    """What one scope's active rows would be labelled or corrected to, and every active memory's origin after.
+
+    A row unlabelled or ``unknown`` is judged by the rules in ``severian.application.origins`` (a later release can
+    judge what an earlier one could not). A ``person`` row is corrected to ``program`` only on evidence: its turn
+    came from a session in ``program_sessions`` (sessions Hermes ran for a third-party tool). A memory follows the
+    rows it was derived from; one whose source observation is no longer active reads that observation's own label,
+    or judges it by the same rules, so a memory is never labelled from a guess about a row that was not looked at.
     """
+
+    def judge(observation: Any) -> str:
+        origin = legacy_observation_origin(observation)
+        if origin == PERSON and (observation.source or {}).get("session_id") in program_sessions:
+            return PROGRAM
+        return origin
+
+    plan = ScopePlan()
     observations = list(repository.list_observations(scope))
     known: dict[str, str] = {o.id: o.origin for o in observations}
-    planned_observations = {o.id: legacy_observation_origin(o) for o in observations if not o.origin}
-    known.update(planned_observations)
+    for observation in observations:
+        if observation.origin in _REFINABLE:
+            judged = judge(observation)
+            if judged != observation.origin:
+                plan.label_observations[observation.id] = judged
+        elif observation.origin == PERSON and judge(observation) == PROGRAM:
+            plan.correct_observations[observation.id] = PROGRAM
+    known.update(plan.label_observations)
+    known.update(plan.correct_observations)
 
     def origin_of(observation_id: str) -> str:
         if observation_id not in known:
@@ -55,18 +91,30 @@ def plan_scope(repository: Any, scope: Scope) -> tuple[dict[str, str], dict[str,
             except NotFoundError:
                 known[observation_id] = ""
             else:
-                known[observation_id] = found.origin or legacy_observation_origin(found)
+                known[observation_id] = found.origin if found.origin not in _REFINABLE else judge(found)
         return known[observation_id]
 
-    planned_memories: dict[str, str] = {}
-    after: Counter[str] = Counter()
     for memory in repository.list_memories(scope):
         origin = memory.origin
-        if not origin:
-            origin = legacy_memory_origin(memory, [origin_of(i) for i in memory.source_observation_ids])
-            planned_memories[memory.id] = origin
-        after[normalize_origin(origin)] += 1
-    return planned_observations, planned_memories, after
+        if origin in _REFINABLE:
+            judged = legacy_memory_origin(memory, [origin_of(i) for i in memory.source_observation_ids])
+            if judged != origin:
+                plan.label_memories[memory.id] = origin = judged
+        elif origin == PERSON and any(i in plan.correct_observations for i in memory.source_observation_ids):
+            judged = legacy_memory_origin(memory, [origin_of(i) for i in memory.source_observation_ids])
+            if judged != origin:
+                plan.correct_memories[memory.id] = origin = judged
+        plan.after[normalize_origin(origin)] += 1
+    return plan
+
+
+def read_program_sessions(path: Path) -> frozenset[str]:
+    """Session ids, one a line; blank lines and ``#`` comments ignored."""
+    try:
+        lines = path.read_text().splitlines()
+    except OSError as error:
+        raise NoStore(f"refusing: cannot read the program sessions file {path} ({error.strerror})") from error
+    return frozenset(line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#"))
 
 
 def _scopes(repository: Any) -> list[Scope]:
@@ -88,47 +136,70 @@ def _batches(
     return out
 
 
-def _walk(repository: Any, *, apply: bool) -> dict[str, Any]:
-    observations: Counter[str] = Counter()
+def _walk(repository: Any, *, apply: bool, program_sessions: frozenset[str]) -> dict[str, Any]:
+    to_label: Counter[str] = Counter()
+    to_correct: Counter[str] = Counter()
     memories: Counter[str] = Counter()
     by_profile: dict[str, Counter[str]] = {}
     labelled = {"observations": 0, "memories": 0}
+    corrected = {"observations": 0, "memories": 0}
     for scope in _scopes(repository):
-        planned_observations, planned_memories, after = plan_scope(repository, scope)
-        observations.update(planned_observations.values())
-        memories.update(after)
-        by_profile.setdefault(scope.profile_id, Counter()).update(after)
-        if apply:
-            for batch_observations, batch_memories in _batches(planned_observations, planned_memories):
-                changed = repository.label_origins(scope, observations=batch_observations, memories=batch_memories)
-                labelled["observations"] += changed["observations"]
-                labelled["memories"] += changed["memories"]
+        plan = plan_scope(repository, scope, program_sessions)
+        to_label.update(plan.label_observations.values())
+        to_correct.update(plan.correct_observations.values())
+        memories.update(plan.after)
+        by_profile.setdefault(scope.profile_id, Counter()).update(plan.after)
+        if not apply:
+            continue
+        # Labels first, then corrections: each kind in its own short, audited transactions.
+        for batch_observations, batch_memories in _batches(plan.label_observations, plan.label_memories):
+            changed = repository.label_origins(scope, observations=batch_observations, memories=batch_memories,
+                                               replace=_REFINABLE)
+            labelled["observations"] += changed["observations"]
+            labelled["memories"] += changed["memories"]
+        for batch_observations, batch_memories in _batches(plan.correct_observations, plan.correct_memories):
+            changed = repository.label_origins(scope, observations=batch_observations, memories=batch_memories,
+                                               replace=(PERSON,), action="origin.correct")
+            corrected["observations"] += changed["observations"]
+            corrected["memories"] += changed["memories"]
     result: dict[str, Any] = {
-        "observations_to_label": dict(sorted(observations.items())),
+        "observations_to_label": dict(sorted(to_label.items())),
+        "observations_to_correct": dict(sorted(to_correct.items())),
+        "program_sessions": len(program_sessions),
         "active_memories_by_origin": dict(sorted(memories.items())),
         "active_memories": sum(memories.values()),
         "by_profile": {name: dict(sorted(counts.items())) for name, counts in sorted(by_profile.items())},
     }
     if apply:
         result["labelled"] = labelled
+        result["corrected"] = corrected
     return result
 
 
-def run(kind: str, target: str, *, mode: str, scratch: Path | None = None) -> dict[str, Any]:
+def run(
+    kind: str,
+    target: str,
+    *,
+    mode: str,
+    scratch: Path | None = None,
+    program_sessions: frozenset[str] = frozenset(),
+) -> dict[str, Any]:
     """One run. ``mode`` is ``dry-run`` or ``apply``; the result is plain data (counts only, no text)."""
+    sessions = program_sessions
     try:
         if mode == "apply":
             repository = writable_repository(kind, target)
             if repository is None:  # only for need_index=True, which this command never asks for
                 raise NoStore("refusing: no writable Severian store there")
             try:
-                return {"mode": mode, **_walk(repository, apply=True)}
+                return {"mode": mode, **_walk(repository, apply=True, program_sessions=sessions)}
             finally:
                 repository.close()
         if kind == "postgresql":
             reader: Any = PostgreSQLBackend(dsn=target)
             try:
-                return {"mode": mode, **_walk(reader, apply=False), "read": {"in_place": True}}
+                walked = _walk(reader, apply=False, program_sessions=sessions)
+                return {"mode": mode, **walked, "read": {"in_place": True}}
             finally:
                 reader.close()
         path = Path(target) / "severian.db"
@@ -140,7 +211,7 @@ def run(kind: str, target: str, *, mode: str, scratch: Path | None = None) -> di
                                 create_scratch=scratch is None) as (readable, note):
                 reader = SQLiteRepository(readable[0])
                 try:
-                    return {"mode": mode, **_walk(reader, apply=False), "read": note}
+                    return {"mode": mode, **_walk(reader, apply=False, program_sessions=sessions), "read": note}
                 finally:
                     reader.close()
         except PrivateCopyError as error:
@@ -156,8 +227,10 @@ def describe(result: dict[str, Any]) -> str:
     """One plain line for an operator."""
     by_origin = ", ".join(f"{k} {v}" for k, v in result["active_memories_by_origin"].items())
     to_label = sum(result["observations_to_label"].values())
+    to_correct = sum(result["observations_to_correct"].values())
     if result["mode"] == "apply":
-        done = result["labelled"]
-        return (f"applied: labelled {done['observations']} observation(s) and {done['memories']} memory(ies); "
-                f"active memories now: {by_origin}")
-    return f"dry run: {to_label} observation(s) to label; active memories would be: {by_origin} - nothing was written"
+        done, fixed = result["labelled"], result["corrected"]
+        return (f"applied: labelled {done['observations']} observation(s) and {done['memories']} memory(ies), "
+                f"corrected {fixed['observations']} and {fixed['memories']}; active memories now: {by_origin}")
+    return (f"dry run: {to_label} observation(s) to label, {to_correct} to correct; active memories would be: "
+            f"{by_origin} - nothing was written")

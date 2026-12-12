@@ -1463,22 +1463,29 @@ def label_origins(
     scratch: Path | None = typer.Option(
         None, "--scratch", help="Where a cold SQLite store's private copy is made (default: the user's cache folder)."
     ),
+    program_sessions: Path | None = typer.Option(
+        None, "--program-sessions",
+        help="A file of session ids (one a line) a program ran, e.g. Hermes sessions with source=tool.",
+    ),
 ) -> None:
     """Label who wrote the rows saved before origin labels existed (M-1). A dry run unless --apply is given.
 
     A store must be named, with --storage or --dsn (or SEVERIAN_STORAGE / SEVERIAN_DSN). The dry run reads only and
     prints what each active observation and memory would be labelled; --apply writes the labels in short transactions
     of at most 1,000 rows, each with its own audit row, so the store is never locked for long. A labelled row is never
-    relabelled, so a second or interrupted run is safe to repeat. Imported history stays unknown. Prints one JSON
-    object (counts only). Exit code 2 on a refusal.
+    relabelled, except: a row still unknown is judged again by the current rules (imported history from the old
+    memory system included), and with --program-sessions a person row from one of those sessions is corrected to
+    program (audited as origin.correct). A second or interrupted run is safe to repeat. Prints one JSON object
+    (counts only). Exit code 2 on a refusal.
     """
     # Imported here: they load the PostgreSQL dialect, which no other command needs.
     from severian.infrastructure.backfill_memory_sources import NoStore, named_store
-    from severian.infrastructure.label_origins import run
+    from severian.infrastructure.label_origins import read_program_sessions, run
 
     try:
         kind, target = named_store(storage, dsn)
-        result = run(kind, target, mode="apply" if apply else "dry-run", scratch=scratch)
+        sessions = read_program_sessions(program_sessions) if program_sessions is not None else frozenset()
+        result = run(kind, target, mode="apply" if apply else "dry-run", scratch=scratch, program_sessions=sessions)
     except NoStore as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(code=2) from error

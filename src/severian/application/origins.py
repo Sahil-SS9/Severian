@@ -8,6 +8,7 @@ bootstrap files) stays unknown, and unknown is never hidden.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 
 from severian.application.markers import MARKER_KINDS
@@ -28,6 +29,9 @@ from severian.domain.models import (
 __all__ = ["legacy_memory_origin", "legacy_observation_origin"]
 
 _HERMES_PROVIDER = "severian"
+_MNEMOSYNE = "mnemosyne"
+# ``[Mnemosyne working 2026-07-18] [USER] ...`` (or ``[ASSISTANT]``): an imported message and whose seat it was in.
+_MNEMOSYNE_ROW = re.compile(r"\[Mnemosyne [a-z]+ [^\]]*\]\s*\[(USER|ASSISTANT)\]\s*")
 
 
 def legacy_observation_origin(observation: Observation) -> str:
@@ -39,6 +43,8 @@ def legacy_observation_origin(observation: Observation) -> str:
     - Everything not written through the provider: ``unknown``.
     """
     source = observation.source or {}
+    if source.get("import") == _MNEMOSYNE:
+        return _imported_origin(observation.content)
     if source.get("provider") != _HERMES_PROVIDER:
         return UNKNOWN_ORIGIN
     if source.get("event") == "delegation":
@@ -46,6 +52,18 @@ def legacy_observation_origin(observation: Observation) -> str:
     if source.get("session_id"):
         return turn_origin(observation.content, source, conversation=True)
     return ASSISTANT
+
+
+def _imported_origin(content: str) -> str:
+    """History imported from the old memory system (Mnemosyne): ``[Mnemosyne <tier> <date>] [USER] text`` is a
+    message in the user's seat, judged by the live turn rules (a Hermes notice is a program's); ``[ASSISTANT]`` is the
+    assistant's. Anything else (the old system's own notes, conversation summaries) cannot be judged: unknown."""
+    match = _MNEMOSYNE_ROW.match(content)
+    if match is None:
+        return UNKNOWN_ORIGIN
+    if match.group(1) == "ASSISTANT":
+        return ASSISTANT
+    return turn_origin(f"user: {content[match.end():]}", {"turn": 1}, conversation=True)
 
 
 def legacy_memory_origin(memory: Memory, source_origins: Iterable[str]) -> str:

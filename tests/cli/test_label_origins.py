@@ -118,9 +118,9 @@ def test_apply_labels_in_short_batches_each_audited(tmp_path: Path, monkeypatch:
     calls: list[int] = []
     real = SQLiteRepository.label_origins
 
-    def counting(self, scope, *, observations, memories):  # type: ignore[no-untyped-def]
+    def counting(self, scope, *, observations, memories, **kwargs):  # type: ignore[no-untyped-def]
         calls.append(len(observations) + len(memories))
-        return real(self, scope, observations=observations, memories=memories)
+        return real(self, scope, observations=observations, memories=memories, **kwargs)
 
     monkeypatch.setattr(SQLiteRepository, "label_origins", counting)
     _store(tmp_path / "store")
@@ -134,3 +134,87 @@ def test_apply_labels_in_short_batches_each_audited(tmp_path: Path, monkeypatch:
         repo.close()
     assert len(audits) == len(calls)
     assert sum(a.metadata["observations"] + a.metadata["memories"] for a in audits) == 8
+
+
+# -- 0.6.10: refine what 0.6.9 could not judge; correct a tool's sessions on evidence --------------------------------
+
+TOOL_SESSION = "20261120_093000_cs"
+
+
+def _labelled_store(folder: Path) -> dict[str, str]:
+    """A store as 0.6.9 left it: every row labelled. An imported Hermes notice and an imported user message (both
+    ``unknown`` then), a code-review tool's prompt and a person's turn from an ordinary session (both ``person``)."""
+    folder.mkdir(parents=True, exist_ok=True)
+    repo = SQLiteRepository(folder / "severian.db")
+    repo.initialize()
+    repo.create_collection(Collection(id="profile", tenant_id="kensei", name="profile"))
+    mnemosyne = {"import": "mnemosyne", "table": "working_memory", "mnemosyne_id": "9"}
+    rows = {
+        "imported notice": ("[Mnemosyne working 2026-09-13] [USER] [IMPORTANT: Background process proc_1 completed]",
+                            mnemosyne, "unknown"),
+        "imported words": ("[Mnemosyne working 2026-07-18] [USER] I moved to Leeds.", mnemosyne, "unknown"),
+        "tool prompt": ("user: You are reviewing a pull request.\nassistant: No findings.",
+                        {**HERMES, "session_id": TOOL_SESSION}, "person"),
+        "person": ("user: I like tea.\nassistant: Noted.", HERMES, "person"),
+    }
+    ids = {}
+    for name, (content, source, origin) in rows.items():
+        stored, _job = repo.add_observation_and_enqueue(
+            Observation(scope=SCOPE, content=content, source=source, origin=origin))
+        repo.add_memory(Memory(scope=SCOPE, kind="fact", content=content, source_observation_ids=[stored.id],
+                               model_id="m", prompt_version="v", confidence=1.0, origin=origin))
+        ids[name] = stored.id
+    repo.close()
+    return ids
+
+
+def _origins(folder: Path, ids: dict[str, str]) -> tuple[dict[str, str], dict[str, str], list[str]]:
+    repo = SQLiteRepository(folder / "severian.db")
+    try:
+        observations = {name: repo.get_observation(SCOPE, i).origin for name, i in ids.items()}
+        by_source = {m.source_observation_ids[0]: m.origin for m in repo.list_memories(SCOPE)}
+        memories = {name: by_source[i] for name, i in ids.items()}
+        actions = [a.action for a in repo.list_audit(SCOPE) if a.action.startswith("origin.")]
+    finally:
+        repo.close()
+    return observations, memories, actions
+
+
+def test_apply_refines_unknown_imported_rows(tmp_path: Path) -> None:
+    ids = _labelled_store(tmp_path / "store")
+    code, body = _run("--storage", str(tmp_path / "store"), "--apply")
+    assert code == 0 and body["labelled"] == {"observations": 2, "memories": 2}
+    assert body["corrected"] == {"observations": 0, "memories": 0}
+    observations, memories, actions = _origins(tmp_path / "store", ids)
+    assert observations == {"imported notice": "program", "imported words": "person",
+                            "tool prompt": "person", "person": "person"}  # no evidence given: not corrected
+    assert memories == observations
+    assert actions == ["origin.label"]
+    code, again = _run("--storage", str(tmp_path / "store"), "--apply")
+    assert again["labelled"] == {"observations": 0, "memories": 0}
+
+
+def test_program_sessions_correct_a_tools_turns(tmp_path: Path) -> None:
+    ids = _labelled_store(tmp_path / "store")
+    sessions = tmp_path / "tool-sessions.txt"
+    sessions.write_text(f"# sessions Hermes recorded with source=tool\n{TOOL_SESSION}\n\n")
+    (tmp_path / "scratch").mkdir()
+    before = _digest(tmp_path / "store")
+    code, dry = _run("--storage", str(tmp_path / "store"), "--program-sessions", str(sessions),
+                     "--scratch", str(tmp_path / "scratch"))
+    assert code == 0 and dry["observations_to_correct"] == {"program": 1} and _digest(tmp_path / "store") == before
+    code, body = _run("--storage", str(tmp_path / "store"), "--program-sessions", str(sessions), "--apply")
+    assert code == 0 and body["corrected"] == {"observations": 1, "memories": 1}
+    observations, memories, actions = _origins(tmp_path / "store", ids)
+    assert observations["tool prompt"] == "program" and memories["tool prompt"] == "program"
+    assert observations["person"] == "person" and memories["person"] == "person"
+    assert sorted(set(actions)) == ["origin.correct", "origin.label"]
+    code, again = _run("--storage", str(tmp_path / "store"), "--program-sessions", str(sessions), "--apply")
+    assert again["corrected"] == {"observations": 0, "memories": 0}
+
+
+def test_program_sessions_file_must_exist(tmp_path: Path) -> None:
+    _labelled_store(tmp_path / "store")
+    result = CliRunner().invoke(cli, ["label-origins", "--storage", str(tmp_path / "store"),
+                                      "--program-sessions", str(tmp_path / "missing.txt")])
+    assert result.exit_code == 2

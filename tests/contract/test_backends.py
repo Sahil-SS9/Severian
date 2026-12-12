@@ -12,7 +12,7 @@ These tests assert that:
 """
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -195,8 +195,16 @@ class _FakeRepository:
         return updated
 
     def label_origins(
-        self, scope: Scope, *, observations: Mapping[str, str], memories: Mapping[str, str]
+        self,
+        scope: Scope,
+        *,
+        observations: Mapping[str, str],
+        memories: Mapping[str, str],
+        replace: Iterable[str] = ("",),
+        action: str = "origin.label",
     ) -> dict[str, int]:
+        if action not in {"origin.label", "origin.correct"}:
+            raise ValueError("not an origin action")
         if any(value not in ORIGINS for value in [*observations.values(), *memories.values()]):
             raise ValueError("not an origin")
         counts = {"observations": 0, "memories": 0}
@@ -205,7 +213,7 @@ class _FakeRepository:
             for record_id, value in labels.items():
                 key = self._key(scope, record_id)
                 found = store.get(key)
-                if found is not None and not found.origin:
+                if found is not None and found.origin in set(replace):
                     store[key] = found.model_copy(update={"origin": value})  # type: ignore[assignment]
                     counts[name] += 1
         return counts

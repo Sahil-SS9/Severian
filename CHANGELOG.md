@@ -10,6 +10,12 @@ variables; see the Configuration table in the [README](README.md).
   convention for integrations) sets `HERMES_SESSION_SOURCE=tool` for the run; the provider now labels its turns
   `program`, so a tool's prompts (a code-review harness's instructions, say) are no longer saved as the person's words
   and stay out of search. On the live store 241 such turns had been labelled `person`.
+- **`severian label-origins` labels imported history and corrects a tool's sessions.** Rows still `unknown` are
+  judged again: history imported from the old memory system (`[Mnemosyne …] [USER] …`) is judged by the live turn
+  rules, so an imported Hermes notice is `program` and leaves search, and `[ASSISTANT]` rows are the assistant's. With
+  `--program-sessions FILE` (session ids, one a line; for Hermes, the sessions recorded with source `tool`), a `person`
+  row from one of those sessions is corrected to `program`, audited as `origin.correct`. A judged label changes no
+  other way. On a copy of the live store: 15,988 imported rows labelled (2,439 `program`), 313 turns corrected.
 
 ## [0.6.9] - 2026-12-12
 

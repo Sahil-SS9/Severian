@@ -1888,3 +1888,25 @@ def test_label_origins_refuses_a_value_that_is_not_an_origin(backend: Any) -> No
     with pytest.raises(ValueError):
         backend.label_origins(scope, observations={row.id: "robot"}, memories={})
     assert backend.get_observation(scope, row.id).origin == ""
+
+
+def test_label_origins_refines_unknown_and_corrects_only_what_it_is_told(backend: Any) -> None:
+    """0.6.10: ``unknown`` may be refined by a later run; a judged label changes only through an explicit correction
+    (``replace`` naming it), recorded as ``origin.correct``."""
+    scope = _unique_scope()
+    backend.create_collection(Collection(id=scope.collection_id, tenant_id=scope.tenant_id, name="c"))
+    unknown, _job = backend.add_observation_and_enqueue(Observation(scope=scope, content="x", origin="unknown"))
+    person, _job = backend.add_observation_and_enqueue(Observation(scope=scope, content="y", origin="person"))
+
+    assert backend.label_origins(scope, observations={unknown.id: "program", person.id: "program"}, memories={},
+                                 replace=("", "unknown")) == {"observations": 1, "memories": 0}
+    assert backend.get_observation(scope, unknown.id).origin == "program"
+    assert backend.get_observation(scope, person.id).origin == "person"  # judged: not replaceable here
+
+    assert backend.label_origins(scope, observations={person.id: "program"}, memories={},
+                                 replace=("person",), action="origin.correct") == {"observations": 1, "memories": 0}
+    assert backend.get_observation(scope, person.id).origin == "program"
+    actions = [a.action for a in backend.list_audit(scope) if a.action.startswith("origin.")]
+    assert actions == ["origin.label", "origin.correct"]
+    with pytest.raises(ValueError):
+        backend.label_origins(scope, observations={}, memories={}, action="origin.rewrite")

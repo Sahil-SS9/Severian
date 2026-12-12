@@ -28,7 +28,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, TypeVar, cast
@@ -249,6 +249,8 @@ def psycopg_url(dsn: str) -> str:
         url = url.replace("postgresql://", "postgresql+psycopg://", 1)
     return url
 
+
+_ORIGIN_ACTIONS = frozenset({"origin.label", "origin.correct"})
 
 class PostgreSQLBackend(TaskNoteStore):
     _records = records
@@ -1602,10 +1604,19 @@ class PostgreSQLBackend(TaskNoteStore):
         return self.get_memory(scope, memory_id)
 
     def label_origins(
-        self, scope: Scope, *, observations: Mapping[str, str], memories: Mapping[str, str]
+        self,
+        scope: Scope,
+        *,
+        observations: Mapping[str, str],
+        memories: Mapping[str, str],
+        replace: Iterable[str] = ("",),
+        action: str = "origin.label",
     ) -> dict[str, int]:
-        """Set ``origin`` on unlabelled rows of this scope (see the port)."""
+        """Set ``origin`` on rows of this scope whose label is in ``replace`` (see the port)."""
         self._require_scope(scope)
+        if action not in _ORIGIN_ACTIONS:
+            raise ValueError(f"not an origin action: {action!r}")
+        replaceable = {"" if value is None else str(value) for value in replace}
         wanted = {"observation": dict(observations), "memory": dict(memories)}
         for labels in wanted.values():
             for value in labels.values():
@@ -1621,13 +1632,13 @@ class PostgreSQLBackend(TaskNoteStore):
                             records.c.record_type == record_type,
                             records.c.id == record_id,
                             *self._scope_predicates(scope),
-                            func.coalesce(records.c.payload["origin"].astext, "") == "",
+                            func.coalesce(records.c.payload["origin"].astext, "").in_(sorted(replaceable)),
                         )
                         .values(payload=records.c.payload.op("||")(literal({"origin": value}, type_=JSONB)))
                     )
                     counts[f"{record_type}s" if record_type == "observation" else "memories"] += result.rowcount
             if counts["observations"] or counts["memories"]:
-                self._insert_audit_in_transaction(connection, scope, "origin.label", scope.collection_id, dict(counts))
+                self._insert_audit_in_transaction(connection, scope, action, scope.collection_id, dict(counts))
         return counts
 
     def close_memory(self, scope: Scope, memory_id: str, *, valid_until: datetime, replaced_by_id: str) -> bool:

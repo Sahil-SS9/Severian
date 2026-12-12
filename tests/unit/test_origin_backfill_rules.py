@@ -63,3 +63,28 @@ def test_every_maintenance_marker_is_labelled_program() -> None:
 
     assert MARKER_KINDS == {"retention_archive", "curation_review", "consolidated", "replay_review"}
     assert {legacy_memory_origin(_mem(kind), [PERSON]) for kind in MARKER_KINDS} == {PROGRAM}
+
+
+# -- 0.6.10: history imported from the old memory system ---------------------------------------------------------------
+
+MNEMOSYNE = {"import": "mnemosyne", "table": "working_memory", "mnemosyne_id": "e9cf8be2bec22888"}
+
+
+def test_imported_user_messages_are_judged_by_the_turn_rules() -> None:
+    notice = "[Mnemosyne working 2026-09-13] [USER] [ASYNC DELEGATION BATCH COMPLETE — deleg_2db1663c] A fan-out..."
+    assert legacy_observation_origin(_obs(notice, **MNEMOSYNE)) == PROGRAM
+    beat = "[Mnemosyne working 2026-10-12] [USER] [Background process proc_d06ba9e7784b heartbeat #9 — still running"
+    assert legacy_observation_origin(_obs(beat, **MNEMOSYNE)) == PROGRAM
+    said = "[Mnemosyne working 2026-07-18] [USER] okay. please circle back to our working documentation/plan"
+    assert legacy_observation_origin(_obs(said, **MNEMOSYNE)) == PERSON
+
+
+def test_imported_assistant_replies_and_other_imports() -> None:
+    reply = "[Mnemosyne working 2026-05-13] [ASSISTANT] **Patched:** the checklist"
+    assert legacy_observation_origin(_obs(reply, **MNEMOSYNE)) == ASSISTANT
+    note = "[Mnemosyne working 2026-08-19] Discord CLI delivery from kensei-review profile fails with 403"
+    assert legacy_observation_origin(_obs(note, **MNEMOSYNE)) == UNKNOWN_ORIGIN  # the old system's own note
+    episodic = "[Mnemosyne episodic 2026-05-15] [conversation] [USER] [Note: model was just switched"
+    assert legacy_observation_origin(_obs(episodic, **MNEMOSYNE)) == UNKNOWN_ORIGIN  # a summary of a conversation
+    migrated = _obs("user: hi\nassistant: hello", migrated_from="x")
+    assert legacy_observation_origin(migrated) == UNKNOWN_ORIGIN

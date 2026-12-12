@@ -34,7 +34,7 @@ catch one type regardless of backend.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -353,14 +353,22 @@ class ScopedCanonicalPort(Protocol):
         """
         ...
     def label_origins(
-        self, scope: Scope, *, observations: Mapping[str, str], memories: Mapping[str, str]
+        self,
+        scope: Scope,
+        *,
+        observations: Mapping[str, str],
+        memories: Mapping[str, str],
+        replace: Iterable[str] = ("",),
+        action: str = "origin.label",
     ) -> dict[str, int]:
-        """Set ``origin`` on rows of this scope that have none yet (M-1 backfill); return how many changed per type.
+        """Set ``origin`` on rows of this scope whose current label is in ``replace``; return how many changed.
 
-        Only the ``origin`` field is written, and only where it is still empty: a labelled row is never relabelled,
-        so a repeated or overlapping run changes nothing. Ids from another scope match nothing. Every value must be
-        one of ``ORIGINS`` (``ValueError`` otherwise, before anything is written). One transaction; when anything
-        changed, one ``origin.label`` audit row with the counts lands in it. No outbox event: the indexes are
+        By default (``replace`` = unlabelled only) a labelled row is never relabelled, so a repeated or overlapping
+        run changes nothing. ``replace`` may add ``unknown`` (a later run refines what an earlier one could not judge)
+        or, for a correction backed by evidence, a judged label; ``action`` is ``origin.label`` or ``origin.correct``.
+        Only the ``origin`` field is written. Ids from another scope match nothing. Every value must be one of
+        ``ORIGINS`` and the action one of the two (``ValueError`` otherwise, before anything is written). One
+        transaction; when anything changed, one audit row with the counts lands in it. No outbox event: the indexes are
         brought in line by the caller (``severian label-origins``), which owns the order of the two steps.
         """
         ...
