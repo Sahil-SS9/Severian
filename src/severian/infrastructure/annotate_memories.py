@@ -34,7 +34,10 @@ from severian.infrastructure.sqlite import SQLiteRepository
 __all__ = ["BATCH_ROWS", "describe", "plan_scope", "run"]
 
 BATCH_ROWS = 1000
-# The labels a saved memory's text opens with: its date (date stamps) and, for imported history, the old system's tag.
+# The labels a saved memory's text opens with: its date (date stamps) and, for imported history, the old system's tag
+# ("[Mnemosyne working 2026-09-20]"). They are stripped before the rules run: the event-time rules read an ISO date
+# in an imported label as the event, which would date every imported memory by its label alone (20,391 of the live
+# store's memories, against 2,502 with a time phrase of their own). New saves' date stamps are not read as events.
 _LABELS = re.compile(r"^(?:\[[^\]\n]{1,80}\][ \t]*)+")
 
 

@@ -29,6 +29,7 @@ def _store(folder: Path) -> dict[str, str]:
         "program": ("[2026/05/04 (Mon) 10:00] user: Next time I mention the gym, remind me to stretch.\n"
                     "assistant: ok", "program", "fact"),
         "unit": ("user: Next time I mention the gym, remind me to book the physio first.", "person", "message_unit"),
+        "imported": ("[Mnemosyne working 2026-04-20] [USER] fixed the login bug", "person", "fact"),
     }
     ids = {}
     for name, (content, origin, kind) in rows.items():
@@ -74,6 +75,7 @@ def test_apply_fills_triggers_and_event_times_once(tmp_path: Path) -> None:
         assert dated.occurred_at is not None and dated.occurred_at.date().isoformat() == "2026-05-03"  # "yesterday"
         assert repo.get_memory(SCOPE, ids["program"]).trigger is None
         assert repo.get_memory(SCOPE, ids["unit"]).trigger is None
+        assert repo.get_memory(SCOPE, ids["imported"]).occurred_at is None  # its label's date is not the event
     finally:
         repo.close()
     code, again = _run("--storage", str(tmp_path / "store"), "--triggers", "--event-time", "--apply")
