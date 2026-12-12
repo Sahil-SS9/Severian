@@ -473,3 +473,23 @@ def test_work_command_derives_graph_entities_via_canonical_composition(data_root
     entities = repo.list_entities(scope)
     assert entities, "CLI work must derive graph entities via canonical composition"
     repo.close()
+
+
+def test_m1_cli_ingest_declares_origin(data_root: Path, monkeypatch: pytest.MonkeyPatch):
+    from severian.domain.models import Scope
+    from severian.infrastructure.sqlite import SQLiteRepository
+
+    monkeypatch.setenv("SEVERIAN_EMBEDDING", "hash")
+    runner = CliRunner()
+    db, fts, vectors = data_root / "severian.db", data_root / "fts.db", data_root / "vectors.db"
+    flags = ["--tenant", "t1", "--profile", "p1", "--collection", "c1", "--agent", "a1", "--session", "s1"]
+    ids = []
+    for extra in (["--origin", "program"], []):
+        result = runner.invoke(cli, ["ingest", "--database", str(db), "--fts", str(fts), "--vectors", str(vectors),
+                                     *flags, "--content", f"note {len(ids)}", *extra])
+        assert result.exit_code == 0, result.output
+        ids.append(json.loads(result.output.strip().splitlines()[-1])["observation_id"])
+    repo = SQLiteRepository(db)
+    scope = Scope(tenant_id="t1", profile_id="p1", collection_id="c1", agent_id="a1", session_id="s1")
+    assert [repo.get_observation(scope, i).origin for i in ids] == ["program", "unknown"]
+    repo.close()

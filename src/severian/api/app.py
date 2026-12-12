@@ -221,6 +221,7 @@ def create_app(
                 resolve_scope(payload.scope, request_principal),
                 content=payload.content,
                 source=payload.source,
+                origin=payload.origin,
             )
         except ForbiddenError as exc:
             raise HTTPException(

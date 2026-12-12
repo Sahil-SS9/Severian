@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, Protocol, TypeVar
@@ -35,6 +35,59 @@ PURGE_MARKER = "[purged]"
 # Predicates that hold one current value per subject: a newer value ends the
 # older one (kept in history with valid_to). Everything else accumulates.
 SINGLE_VALUED_PREDICATES = frozenset({"works_at", "located_in", "based_in"})
+
+# M-1: who wrote a record. Declared at the write boundary and inherited by everything derived from it.
+PERSON = "person"
+ASSISTANT = "assistant"
+TOOL = "tool"
+PROGRAM = "program"
+MIXED = "mixed"
+UNKNOWN_ORIGIN = "unknown"
+ORIGINS = frozenset({PERSON, ASSISTANT, TOOL, PROGRAM, MIXED, UNKNOWN_ORIGIN})
+
+
+
+
+def normalize_origin(value: object) -> str:
+    """``value`` as one of :data:`ORIGINS`; anything else (unlabelled, a typo, a later release's value) is unknown."""
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in ORIGINS:
+            return text
+    return UNKNOWN_ORIGIN
+
+
+def derived_origin(origins: Iterable[object]) -> str:
+    """The origin of a record derived from records with ``origins``: the one value they share, else ``mixed``.
+
+    An unlabelled source counts as unknown, and unknown is a value of its own: a merge of a person's turn with an
+    unlabelled one is mixed, never person. No sources at all is unknown.
+    """
+    values = {normalize_origin(origin) for origin in origins}
+    if not values:
+        return UNKNOWN_ORIGIN
+    return values.pop() if len(values) == 1 else MIXED
+
+
+def inherited_origin(origins: Iterable[str]) -> str:
+    """``derived_origin`` for a record written now, except that sources none of which is labelled leave it unlabelled.
+
+    Unlabelled rows predate M-1; their derivatives stay unlabelled too, so one backfill labels both the same way.
+    """
+    values = list(origins)
+    return "" if values and all(value == "" for value in values) else derived_origin(values)
+
+
+def unit_origin(turn: str, speaker: str) -> str:
+    """The origin of one message taken out of a turn: its speaker, except that a program's run stays a program's.
+
+    The assistant's reply to a scheduler's or a board's prompt is part of that automated run, so it is labelled with
+    the turn; in a person's (or an unlabelled) turn the assistant's line is the assistant's.
+    """
+    origin = normalize_origin(turn)
+    if origin == PROGRAM:
+        return PROGRAM
+    return ASSISTANT if speaker == ASSISTANT else origin
 
 
 class TruthState(StrEnum):
@@ -156,6 +209,14 @@ class Observation(BaseModel):
     # only when it is true.
     purged: bool = False
     created_at: datetime = Field(default_factory=now)
+    # M-1: who wrote this evidence (``ORIGINS``), declared by the caller at the write boundary, never read from
+    # ``source`` or from model output. ``""`` = written before labels existed; read as unknown.
+    origin: str = ""
+
+    @field_validator("origin", mode="before")
+    @classmethod
+    def _origin_is_known_or_unlabelled(cls, value: object) -> str:
+        return "" if value in ("", None) else normalize_origin(value)
 
     @field_validator("content_hash", "raw_hash")
     @classmethod
@@ -223,6 +284,14 @@ class Memory(BaseModel):
     # M1: scrubbed by a purge (see ``Observation.purged``). A purged memory is never
     # active, carries ``PURGE_MARKER`` as its text, and has no cues or trigger.
     purged: bool = False
+    # M-1: who wrote what this memory was derived from (see ``derived_origin`` and ``unit_origin``). ``""`` =
+    # written before labels existed; read as unknown.
+    origin: str = ""
+
+    @field_validator("origin", mode="before")
+    @classmethod
+    def _origin_is_known_or_unlabelled(cls, value: object) -> str:
+        return "" if value in ("", None) else normalize_origin(value)
 
 
 class RevisionedRecord(Protocol):

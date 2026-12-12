@@ -52,7 +52,7 @@ from severian.application.dreamwriter import DreamWriter
 from severian.application.message_units import MESSAGE_UNIT_KIND
 from severian.application.ports import CanonicalRepository
 from severian.domain.errors import ConflictError, NotFoundError
-from severian.domain.models import Memory, Scope
+from severian.domain.models import PROGRAM, Memory, Scope
 from severian.domain.text import STOPWORDS
 
 _TOKEN_RE = re.compile(r"[\w]+", flags=re.UNICODE)
@@ -339,6 +339,7 @@ class RetentionPolicyService:
                     model_id="severian-retention-v1",
                     prompt_version="deterministic-policy-v1",
                     confidence=1.0,
+                    origin=PROGRAM,  # M-1: Severian's own bookkeeping note
                 ),
                 action="retention.archive",
                 metadata_={"policy": dict(policy), "candidates": len(eval_result.archived_ids)},
@@ -959,6 +960,7 @@ class ConsolidationService:
                         model_id=self._model_id,
                         prompt_version=self._prompt_version,
                         confidence=group.similarity,
+                        origin=PROGRAM,  # M-1: a maintenance marker (it names the ids it unifies), Severian's own
                     ),
                     action="dreaming.consolidate",
                     metadata_={
@@ -1159,6 +1161,7 @@ class CurationService:
                     model_id=self._model_id,
                     prompt_version=self._prompt_version,
                     confidence=1.0,
+                    origin=PROGRAM,  # M-1: Severian's own bookkeeping note
                 ),
                 # The marker's text promises "review proposals in audit"; that promise
                 # is only true if the report reference is persisted WITH the marker, in

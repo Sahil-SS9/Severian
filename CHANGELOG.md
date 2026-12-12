@@ -5,6 +5,22 @@ variables; see the Configuration table in the [README](README.md).
 
 ## [Unreleased]
 
+### Added
+- **Every observation and memory records who wrote it** (M-1): `origin` is `person`, `assistant`, `tool`, `program`,
+  `mixed` or `unknown`. It is declared where text enters, never read from `source` or from model output:
+  `ingest_observation(origin=...)`, the API's `origin` field, the SDK's `origin=` and `severian ingest --origin`
+  (left out: `unknown`). The Hermes provider labels each turn with the rules fact extraction already uses (a machine
+  platform, the kanban dispatch line, Hermes's own notices in the user's seat: `program`; any other turn: `person`),
+  its own ingest tool and MCP ingest `assistant`, and a delegation's result `tool`. Everything derived from a turn
+  inherits its label; a message unit takes its speaker's (a program's run stays a program's); Severian's maintenance
+  markers are `program`; an episode of mixed turns is `mixed`. Rows written before this release carry no label and
+  read as `unknown`; 0.6.8 reads rows written by this release unchanged (the new field is ignored).
+- **`severian label-origins [--storage FOLDER | --dsn DSN] [--apply]`** labels those older rows with the same rules
+  (dry run by default; a cold SQLite store is read from a private copy; a labelled row is never relabelled; one
+  `origin.label` audit row per scope). Only turns the Hermes provider wrote are judged; imported history stays
+  `unknown`. On a copy of the live store (101,368 active memories) it finds 27.7% written by programs with the
+  December census's platform rule (that census: 27.2% of 98,020).
+
 ### Fixed
 - **Truth resolution reads each memory's text once per pass** (`SEVERIAN_TRUTH_RESOLUTION`). Deciding which saved
   memories a new fact might replace re-read the claim text of every memory in the scope twice per new fact. On a copy

@@ -34,7 +34,7 @@ catch one type regardless of backend.
 """
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -350,6 +350,18 @@ class ScopedCanonicalPort(Protocol):
         replaced memory out of the keyword and vector indexes: for a dream merge, a retention archive
         and an erase alike. Before 0.6.7 this write was audit-only and the replaced copy stayed
         searchable until something rebuilt the index.
+        """
+        ...
+    def label_origins(
+        self, scope: Scope, *, observations: Mapping[str, str], memories: Mapping[str, str]
+    ) -> dict[str, int]:
+        """Set ``origin`` on rows of this scope that have none yet (M-1 backfill); return how many changed per type.
+
+        Only the ``origin`` field is written, and only where it is still empty: a labelled row is never relabelled,
+        so a repeated or overlapping run changes nothing. Ids from another scope match nothing. Every value must be
+        one of ``ORIGINS`` (``ValueError`` otherwise, before anything is written). One transaction; when anything
+        changed, one ``origin.label`` audit row with the counts lands in it. No outbox event: the indexes are
+        brought in line by the caller (``severian label-origins``), which owns the order of the two steps.
         """
         ...
     def add_memory_sources(self, scope: Scope, memory_id: str, source_ids: Sequence[str]) -> Memory:

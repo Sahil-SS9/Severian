@@ -69,6 +69,7 @@ from severian.application.retrieval import active_recall
 from severian.domain.errors import ConflictError, NotFoundError
 from severian.domain.models import (
     ERASED,
+    ORIGINS,
     SINGLE_VALUED_PREDICATES,
     AuditEvent,
     Collection,
@@ -1049,6 +1050,7 @@ class PostgreSQLBackend(TaskNoteStore):
             source=original.source,
             revision_of_id=original.id,
             superseded_by_id=ERASED if tombstone else None,
+            origin=original.origin,  # M-1: a correction is still the same writer's evidence
         )
         changed = original.model_copy(update={"superseded_by_id": revision.id})
         with self.engine.begin() as connection:
@@ -1598,6 +1600,35 @@ class PostgreSQLBackend(TaskNoteStore):
                 # for the caller, matching the pre-fix no-op contract.
                 return self.get_memory(scope, memory_id)
         return self.get_memory(scope, memory_id)
+
+    def label_origins(
+        self, scope: Scope, *, observations: Mapping[str, str], memories: Mapping[str, str]
+    ) -> dict[str, int]:
+        """Set ``origin`` on unlabelled rows of this scope (see the port)."""
+        self._require_scope(scope)
+        wanted = {"observation": dict(observations), "memory": dict(memories)}
+        for labels in wanted.values():
+            for value in labels.values():
+                if value not in ORIGINS:
+                    raise ValueError(f"not an origin: {value!r}")
+        counts = {"observations": 0, "memories": 0}
+        with self.engine.begin() as connection:
+            for record_type, labels in wanted.items():
+                for record_id, value in labels.items():
+                    result = connection.execute(
+                        update(records)
+                        .where(
+                            records.c.record_type == record_type,
+                            records.c.id == record_id,
+                            *self._scope_predicates(scope),
+                            func.coalesce(records.c.payload["origin"].astext, "") == "",
+                        )
+                        .values(payload=records.c.payload.op("||")(literal({"origin": value}, type_=JSONB)))
+                    )
+                    counts[f"{record_type}s" if record_type == "observation" else "memories"] += result.rowcount
+            if counts["observations"] or counts["memories"]:
+                self._insert_audit_in_transaction(connection, scope, "origin.label", scope.collection_id, dict(counts))
+        return counts
 
     def close_memory(self, scope: Scope, memory_id: str, *, valid_until: datetime, replaced_by_id: str) -> bool:
         """Mark one active, still-open memory as replaced; it stays as history (see the port).

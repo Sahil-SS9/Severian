@@ -16,7 +16,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any, cast
 
-from severian.domain.models import Memory, Observation, Scope
+from severian.domain.models import Memory, Observation, Scope, unit_origin
 
 MESSAGE_UNIT_KIND = "message_unit"
 MESSAGE_UNIT_MODEL = "severian.message-units"
@@ -198,6 +198,8 @@ def message_unit_memories(
                     model_id=MESSAGE_UNIT_MODEL,
                     prompt_version=MESSAGE_UNIT_PROMPT,
                     confidence=1.0,
+                    # M-1: the speaker's, inside a labelled turn; a program's run stays a program's.
+                    origin=unit_origin(observation.origin, role) if observation.origin else "",
                 )
             )
     return units

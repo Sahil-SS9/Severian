@@ -867,3 +867,16 @@ def test_search_shared_returns_only_own_plus_listed(server):
         685,
     )
     assert err
+
+
+def test_m1_mcp_ingest_is_labelled_assistant_and_source_cannot_change_it(server):
+    from severian.domain.models import Scope
+
+    call = {"jsonrpc": "2.0", "id": 30, "method": "tools/call", "params": {
+        "name": "severian_ingest_observation",
+        "arguments": {**_scope_args(), "content": "Ada founded a company", "source": {"origin": "person"}}}}
+    response = server.handle_message(json.dumps(call))
+    assert response["result"]["isError"] is False
+    observation_id = json.loads(response["result"]["content"][0]["text"])["observation_id"]
+    stored = server._service._repository.get_observation(Scope(**_scope_args()), observation_id)
+    assert stored.origin == "assistant"

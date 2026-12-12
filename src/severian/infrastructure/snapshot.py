@@ -96,9 +96,12 @@ RELATION_PROVENANCE_KEY = "retracted_for_ids"
 # for validation only: the imported row is stored as given, so a restored store exports
 # byte-identical to its source.
 LEGACY_DEFAULTED_KEYS: dict[str, tuple[str, ...]] = {
-    "observation": ("purged",),
+    # M-1: ``origin`` (who wrote it). A row exported before labels existed has none and reads as unlabelled.
+    "observation": ("purged", "origin"),
     "entity": ("purged",),
-    "memory": ("purged", "occurred_at", "occurred_until", "cues", "trigger", "valid_until", "replaced_by_id"),
+    "memory": (
+        "purged", "occurred_at", "occurred_until", "cues", "trigger", "valid_until", "replaced_by_id", "origin",
+    ),
     "relation": (RELATION_PROVENANCE_KEY, "retracted_at", "source_observation_ids"),
 }
 

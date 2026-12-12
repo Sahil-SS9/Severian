@@ -161,8 +161,13 @@ def ingest(
     session: str = typer.Option(..., "--session"),
     content: str = typer.Option(..., "--content"),
     source: str = typer.Option("{}", "--source", help="JSON object with source metadata."),
+    origin: str = typer.Option(
+        "unknown", "--origin", help="Who wrote the content: person, assistant, tool, program or unknown."
+    ),
 ) -> None:
     """Ingest an observation into the canonical store."""
+    if origin not in {"person", "assistant", "tool", "program", "unknown"}:
+        raise typer.BadParameter("--origin must be person, assistant, tool, program or unknown")
     try:
         source_payload: dict[str, Any] = json.loads(source) if source.strip() else {}
     except json.JSONDecodeError as exc:
@@ -181,6 +186,7 @@ def ingest(
             ),
             content=content,
             source=source_payload,
+            origin=origin,
         )
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
@@ -1447,6 +1453,34 @@ def index_turns(
         typer.echo(str(error), err=True)
         raise typer.Exit(code=2) from error
     _emit({"format": "severian-index-turns-v1", "store": kind, **result})
+
+
+@cli.command("label-origins")
+def label_origins(
+    storage: str | None = typer.Option(None, "--storage", help="A folder holding severian.db (SQLite)."),
+    dsn: str | None = typer.Option(None, "--dsn", help="A PostgreSQL DSN."),
+    apply: bool = typer.Option(False, "--apply", help="Write the labels."),
+    scratch: Path | None = typer.Option(
+        None, "--scratch", help="Where a cold SQLite store's private copy is made (default: the user's cache folder)."
+    ),
+) -> None:
+    """Label who wrote the rows saved before origin labels existed (M-1). A dry run unless --apply is given.
+
+    A store must be named, with --storage or --dsn (or SEVERIAN_STORAGE / SEVERIAN_DSN). The dry run reads only and
+    prints what each active observation and memory would be labelled; --apply writes the labels, scope by scope, with
+    one audit row each. A labelled row is never relabelled, so a second run changes nothing. Imported history stays
+    unknown. Prints one JSON object (counts only). Exit code 2 on a refusal.
+    """
+    from severian.infrastructure.backfill_memory_sources import NoStore, named_store
+    from severian.infrastructure.label_origins import run
+
+    try:
+        kind, target = named_store(storage, dsn)
+        result = run(kind, target, mode="apply" if apply else "dry-run", scratch=scratch)
+    except NoStore as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(code=2) from error
+    _emit({"format": "severian-label-origins-v1", "store": kind, **result})
 
 
 @cli.command("audit")

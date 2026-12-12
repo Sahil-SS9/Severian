@@ -36,7 +36,7 @@ from severian.application.factslots import read_fact
 from severian.application.ports import CanonicalRepository
 from severian.application.truthresolution import Candidate, decide
 from severian.application.userfacts import FACT_KIND, user_text
-from severian.domain.models import Memory, Observation, Scope
+from severian.domain.models import PROGRAM, Memory, Observation, Scope
 
 #: Kind of the marker the pass writes about itself (listed in ``markers.MARKER_KINDS``).
 REPLAY_MARKER_KIND = "replay_review"
@@ -242,6 +242,7 @@ class ReplayCheckService:
                 model_id=self._model_id,
                 prompt_version=self._prompt_version,
                 confidence=1.0,
+                origin=PROGRAM,  # M-1: Severian's own bookkeeping note
             ),
             action="replay.report",
             metadata_=report.reference(),

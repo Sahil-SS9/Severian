@@ -216,3 +216,14 @@ def test_real_transport_500_raises_severian_error_not_http_status_error():
         client.close()
         server.shutdown()
         thread.join(timeout=2)
+
+
+def test_m1_client_sends_origin_only_when_declared():
+    body = {"observation_id": "obs-1", "content": "Hello", "content_hash": "h", "scope": _scope_dict(),
+            "source": {}, "job_id": "job-1", "job_kind": "derive"}
+    transport = RecordingTransport(_FakeResponse(201, body))
+    client = SeverianClient(base_url="http://testserver", transport=transport)  # type: ignore[arg-type]
+    client.ingest_observation(scope=SDKScope(**_scope_dict()), content="Hello", origin="person")
+    client.ingest_observation(scope=SDKScope(**_scope_dict()), content="Hello")
+    assert transport.calls[0][2]["origin"] == "person"
+    assert "origin" not in transport.calls[1][2]  # an older server rejects unknown keys; say nothing when silent

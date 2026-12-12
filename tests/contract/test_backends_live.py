@@ -1838,3 +1838,53 @@ def test_a_relation_reinstated_from_the_same_source_exports_and_imports_cleanly(
     after_import = only_relation()
     assert after_import.source_observation_ids == [source.id]
     assert after_import.retracted_for_ids == []
+
+
+# -- M-1: labelling rows written before origin labels existed ---------------------------------
+
+
+def test_label_origins_fills_only_unlabelled_rows_and_audits_once(backend: Any) -> None:
+    scope = _unique_scope()
+    backend.create_collection(Collection(id=scope.collection_id, tenant_id=scope.tenant_id, name="c"))
+    old, _job = backend.add_observation_and_enqueue(Observation(scope=scope, content="user: hi\nassistant: hello"))
+    labelled, _job = backend.add_observation_and_enqueue(
+        Observation(scope=scope, content="user: notice\nassistant: ok", origin="program"))
+    memory = backend.add_memory(Memory(scope=scope, kind="fact", content="hi", source_observation_ids=[old.id],
+                                       model_id="m", prompt_version="v", confidence=1.0))
+    before = (backend.get_observation(scope, old.id).model_dump(exclude={"origin"}),
+              backend.get_memory(scope, memory.id).model_dump(exclude={"origin"}))
+
+    counts = backend.label_origins(scope, observations={old.id: "person", labelled.id: "person"},
+                                   memories={memory.id: "assistant"})
+
+    assert counts == {"observations": 1, "memories": 1}
+    assert backend.get_observation(scope, old.id).origin == "person"
+    assert backend.get_observation(scope, labelled.id).origin == "program"  # a label is never overwritten
+    assert backend.get_memory(scope, memory.id).origin == "assistant"
+    after = (backend.get_observation(scope, old.id).model_dump(exclude={"origin"}),
+             backend.get_memory(scope, memory.id).model_dump(exclude={"origin"}))
+    assert after == before  # nothing else about the rows changes
+    assert [(a.action, a.metadata) for a in backend.list_audit(scope) if a.action == "origin.label"] == [
+        ("origin.label", {"observations": 1, "memories": 1})]
+    assert backend.label_origins(scope, observations={old.id: "tool"}, memories={memory.id: "tool"}) == {
+        "observations": 0, "memories": 0}  # a second run changes nothing
+    assert len([a for a in backend.list_audit(scope) if a.action == "origin.label"]) == 1
+
+
+def test_label_origins_stays_inside_its_scope(backend: Any) -> None:
+    mine, other = _unique_scope(), _unique_scope()
+    for scope in (mine, other):
+        backend.create_collection(Collection(id=scope.collection_id, tenant_id=scope.tenant_id, name="c"))
+    theirs, _job = backend.add_observation_and_enqueue(Observation(scope=other, content="x"))
+    assert backend.label_origins(mine, observations={theirs.id: "person"}, memories={}) == {
+        "observations": 0, "memories": 0}
+    assert backend.get_observation(other, theirs.id).origin == ""
+
+
+def test_label_origins_refuses_a_value_that_is_not_an_origin(backend: Any) -> None:
+    scope = _unique_scope()
+    backend.create_collection(Collection(id=scope.collection_id, tenant_id=scope.tenant_id, name="c"))
+    row, _job = backend.add_observation_and_enqueue(Observation(scope=scope, content="x"))
+    with pytest.raises(ValueError):
+        backend.label_origins(scope, observations={row.id: "robot"}, memories={})
+    assert backend.get_observation(scope, row.id).origin == ""

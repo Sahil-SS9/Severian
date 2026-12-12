@@ -35,6 +35,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from severian.domain.models import ASSISTANT, PERSON, PROGRAM, UNKNOWN_ORIGIN
+
 _log = logging.getLogger(__name__)
 
 FACTS_JOB = "extract_facts"  # stored in job rows: renaming it strands queued work
@@ -228,6 +230,37 @@ def user_text(content: str, source: Mapping[str, Any]) -> str | None:
     if _MACHINE_TURN.match(content):  # a notice with no date label: its own "[kanban] " would pass for one below
         return None
     return _persons_words(content if _CONTEXT_OPEN.match(content) else body)  # (same for a context block)
+
+
+def turn_origin(content: str, source: Mapping[str, Any], *, conversation: bool = False) -> str:
+    """Who wrote a saved turn (M-1), by the rules ``user_text`` uses to leave programs' turns out of fact extraction.
+
+    ``program``: a machine platform (``machine_platforms``), the kanban board's dispatch line, one of Hermes's own
+    notices at the start of the user's seat, or the gateway's notification ending. ``assistant``: a bare assistant
+    message. ``person``: any other conversation turn, including one whose words are other people's (the gateway's
+    channel context): a person's channel is not a program. ``unknown``: not a conversation turn at all (no turn number
+    and no ``user:``), which these rules cannot judge, unless the caller knows it is one (``conversation``: Hermes saves
+    a message with no reply yet as bare text and no turn number).
+    """
+    if source.get("platform") in machine_platforms():
+        return PROGRAM
+    body = _LABEL.sub("", content, count=1).strip()
+    if body.startswith("user:"):
+        said = body[len("user:") :]
+        cut = said.find("\nassistant:")
+        said = (said if cut < 0 else said[:cut]).strip()
+        if not said:
+            return ASSISTANT
+        if _DISPATCH.fullmatch(said) or _MACHINE_TURN.match(said) or _NOTIFICATION_END.search(said):
+            return PROGRAM
+        return PERSON
+    if body.startswith("assistant:") or source.get("speaker") == "assistant":
+        return ASSISTANT
+    if source.get("turn") is None and not conversation:
+        return UNKNOWN_ORIGIN
+    if _MACHINE_TURN.match(content) or _MACHINE_TURN.match(body) or _NOTIFICATION_END.search(body):
+        return PROGRAM
+    return PERSON
 
 
 # -- the model call -------------------------------------------------------------------------

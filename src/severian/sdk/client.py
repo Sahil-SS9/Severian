@@ -76,13 +76,19 @@ class IngestRequest:
     scope: ObservationScope
     content: str
     source: Mapping[str, Any]
+    # M-1: who wrote the content. ``None`` sends nothing (the server stores unknown, and an older server, which
+    # forbids unknown keys, keeps working).
+    origin: str | None = None
 
     def to_payload(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "scope": self.scope.to_payload(),
             "content": self.content,
             "source": dict(self.source),
         }
+        if self.origin is not None:
+            payload["origin"] = self.origin
+        return payload
 
 
 @dataclass(frozen=True)
@@ -207,9 +213,10 @@ class SeverianClient:
         scope: ObservationScope,
         content: str,
         source: Mapping[str, Any] | None = None,
+        origin: str | None = None,
     ) -> APISchemaIngestResponse:
         self._require_scope(scope)
-        request = IngestRequest(scope=scope, content=content, source=source or {})
+        request = IngestRequest(scope=scope, content=content, source=source or {}, origin=origin)
         response = self._request(
             "POST", "/api/v1/observations", json=request.to_payload()
         )

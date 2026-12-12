@@ -602,3 +602,47 @@ def test_build_from_env_selects_embedding_from_env(tmp_path, monkeypatch):
     finally:
         provider_bundles[-1].close()
         del provider_bundles[before:]
+
+
+# -- M-1: the provider declares who wrote each write -----------------------------------------
+
+
+def _origins(repo: SQLiteRepository) -> dict[str, str]:
+    scope = Scope(tenant_id="t1", profile_id="p1", collection_id="c1", agent_id="a1", session_id="s1")
+    return {o.content.splitlines()[0]: o.origin for o in repo.list_observations(scope)}
+
+
+def test_m1_sync_turn_labels_a_persons_turn_and_hermes_notices(service_and_provider):
+    _, provider, repo = service_and_provider
+    provider.initialize(session_id="s1", **_scope_kwargs())
+    provider.sync_turn("I moved to Leeds.", "Noted.")
+    provider.sync_turn("[IMPORTANT: Background process proc_9 completed]", "ok")
+    provider.sync_turn("work kanban task t_0000abcd", "on it")
+    assert _origins(repo) == {
+        "user: I moved to Leeds.": "person",
+        "user: [IMPORTANT: Background process proc_9 completed]": "program",
+        "user: work kanban task t_0000abcd": "program",
+    }
+
+
+def test_m1_a_turn_on_a_machine_platform_is_program(service_and_provider):
+    _, provider, repo = service_and_provider
+    provider.initialize(session_id="s1", platform="cron", **_scope_kwargs())
+    provider.sync_turn("Run the nightly digest.", "Done.")
+    assert set(_origins(repo).values()) == {"program"}
+
+
+def test_m1_the_agents_own_writes_are_labelled(service_and_provider):
+    _, provider, repo = service_and_provider
+    provider.initialize(session_id="s1", **_scope_kwargs())
+    provider.handle_tool_call("severian_ingest", {**_tool_scope_args(), "content": "Agent note: Ada likes tea.",
+                                                  "source": {"origin": "person"}})
+    provider.on_delegation("research task", "research result")
+    assert _origins(repo) == {"Agent note: Ada likes tea.": "assistant", "delegated task: research task": "tool"}
+
+
+def test_m1_a_message_with_no_reply_yet_is_still_the_persons(service_and_provider):
+    _, provider, repo = service_and_provider
+    provider.initialize(session_id="s1", **_scope_kwargs())
+    provider.sync_turn("I moved to Leeds.", "")
+    assert _origins(repo) == {"I moved to Leeds.": "person"}

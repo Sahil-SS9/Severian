@@ -320,3 +320,21 @@ def test_memory_endpoint_scope_validation_is_422_not_500(client):
     test_client, _service, _gateway = client
     response = test_client.get("/api/v1/memories/abc", params={"profile_id": "p1"})
     assert response.status_code == 422
+
+
+def test_m1_ingest_declares_origin_and_defaults_to_unknown(client):
+    from severian.domain.models import Scope
+
+    test_client, service, _gateway = client
+    made = {}
+    for name, extra in (("declared", {"origin": "person"}), ("silent", {})):
+        response = test_client.post("/api/v1/observations",
+                                    json={"scope": _scope_payload(), "content": f"note {name}", **extra})
+        assert response.status_code == 201, response.text
+        made[name] = response.json()["observation_id"]
+    scope = Scope(**_scope_payload())
+    assert service._repository.get_observation(scope, made["declared"]).origin == "person"
+    assert service._repository.get_observation(scope, made["silent"]).origin == "unknown"
+    bad = test_client.post("/api/v1/observations",
+                           json={"scope": _scope_payload(), "content": "x", "origin": "robot"})
+    assert bad.status_code == 422

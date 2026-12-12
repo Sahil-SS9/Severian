@@ -266,6 +266,7 @@ class DerivationService:
                     model_id=model_id,
                     prompt_version=prompt_version,
                     confidence=float(candidate.get("confidence", 0.5)),
+                    origin=observation.origin,  # M-1: from the stored turn, never from model output
                 )
             )
         published = self.repository.publish_derivation(
@@ -365,6 +366,7 @@ class DerivationService:
                         model_id=served_by.get(number) or model_id,
                         prompt_version=PROMPT_VERSION,
                         confidence=0.5,
+                        origin=observation.origin,  # M-1: the turn's, never the model's
                     )
                 )
             if memories:

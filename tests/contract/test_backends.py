@@ -29,6 +29,7 @@ from severian.backends import (
 from severian.domain.errors import ConflictError
 from severian.domain.models import (
     ERASED,
+    ORIGINS,
     AuditEvent,
     Collection,
     Entity,
@@ -192,6 +193,22 @@ class _FakeRepository:
         updated = found.model_copy(update={"usage_count": found.usage_count + 1})
         self._memories[key] = updated
         return updated
+
+    def label_origins(
+        self, scope: Scope, *, observations: Mapping[str, str], memories: Mapping[str, str]
+    ) -> dict[str, int]:
+        if any(value not in ORIGINS for value in [*observations.values(), *memories.values()]):
+            raise ValueError("not an origin")
+        counts = {"observations": 0, "memories": 0}
+        for store, labels, name in ((self._observations, observations, "observations"),
+                                    (self._memories, memories, "memories")):
+            for record_id, value in labels.items():
+                key = self._key(scope, record_id)
+                found = store.get(key)
+                if found is not None and not found.origin:
+                    store[key] = found.model_copy(update={"origin": value})  # type: ignore[assignment]
+                    counts[name] += 1
+        return counts
 
     def close_memory(self, scope: Scope, memory_id: str, *, valid_until: datetime, replaced_by_id: str) -> bool:
         key = self._key(scope, memory_id)

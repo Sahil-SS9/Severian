@@ -8,7 +8,7 @@ from typing import Any
 
 from severian.application.ports import CanonicalRepository
 from severian.domain.errors import NotFoundError
-from severian.domain.models import Attachment, Collection, Job, Observation, Scope
+from severian.domain.models import Attachment, Collection, Job, Observation, Scope, normalize_origin
 
 # Source-identity keys probed (in order) when building the idempotency
 # identity for an observation. The identity must be STABLE across
@@ -63,6 +63,7 @@ class IngestionService:
         attachments: list[Attachment] | None = None,
         *,
         also_queue: Sequence[str] = (),
+        origin: str | None = None,
     ) -> IngestionResult:
         # Preserve the RAW evidence exactly as received; normalisation is
         # a derived field stored alongside it. Both survive in the
@@ -86,6 +87,8 @@ class IngestionService:
                 raw_hash=raw_hash_of(raw),
                 source=dict(source),
                 attachments=list(attachments or []),
+                # M-1: declared by the caller; nothing in ``source`` can set it. Undeclared is unknown.
+                origin=normalize_origin(origin),
             ),
             also_queue=also_queue,
         )

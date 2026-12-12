@@ -240,8 +240,13 @@ class MemoryService:
         *,
         content: str,
         source: Mapping[str, Any] | None = None,
+        origin: str | None = None,
     ) -> ObservationView:
-        result = self._ingestion.ingest(scope, content, dict(source or {}), also_queue=self._fact_jobs())
+        """Save one piece of evidence. ``origin`` (M-1) is who wrote it, declared by the caller: person, assistant,
+        tool or program; anything else, or nothing, is stored as unknown. ``source`` never sets it."""
+        result = self._ingestion.ingest(
+            scope, content, dict(source or {}), also_queue=self._fact_jobs(), origin=origin
+        )
         return ObservationView.from_result(result)
 
     def _fact_jobs(self) -> tuple[str, ...]:

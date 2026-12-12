@@ -6,7 +6,7 @@ mirrors the domain invariant in :class:`severian.domain.models.Scope`.
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -46,6 +46,8 @@ class IngestRequest(BaseModel):
     scope: ScopeModel
     content: str = Field(min_length=1, max_length=1_000_000)
     source: dict[str, Any] = Field(default_factory=dict)
+    # M-1: who wrote the content, declared by the caller. Left out, it is stored as unknown.
+    origin: Literal["person", "assistant", "tool", "program", "unknown"] | None = None
 
 
 class IngestResponse(BaseModel):

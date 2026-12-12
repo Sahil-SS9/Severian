@@ -26,7 +26,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from severian.application.ports import CanonicalRepository
-from severian.domain.models import Memory, Observation, Scope
+from severian.domain.models import Memory, Observation, Scope, inherited_origin
 
 # Budget for an episode summary: hard cap on content length so a
 # session's summary never dominates the context window.
@@ -126,6 +126,7 @@ class EpisodeService:
             model_id=model_id,
             prompt_version=prompt_version,
             confidence=0.5,
+            origin=inherited_origin(obs.origin for obs in observations),  # M-1: mixed input is mixed
         )
         return self._repository.add_memory(episode)
 

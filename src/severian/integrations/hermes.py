@@ -43,8 +43,9 @@ from severian.application.eventtime import parse_time
 from severian.application.note_listing import InvalidCursorError
 from severian.application.retrieval import RecallClock, query_vectors_cached, recall_clock
 from severian.application.service import SEARCH_VIEWS, MemoryService
+from severian.application.userfacts import turn_origin
 from severian.domain.errors import ConflictError, NotFoundError
-from severian.domain.models import Scope, TaskNote
+from severian.domain.models import ASSISTANT, TOOL, Scope, TaskNote
 
 logger = logging.getLogger(__name__)
 
@@ -509,6 +510,7 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
             scope,
             content=f"delegated task: {task.strip()}\ndelegated result: {result.strip()}",
             source=source,
+            origin=TOOL,  # M-1: a delegation's result is a tool's output, not the person's words
         )
 
     # -- prompt + context -------------------------------------------------
@@ -710,7 +712,10 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
             content = f"user: {content}\nassistant: {assistant_content.strip()}"
         if messages is not None:
             source.setdefault("message_count", len(messages))
-        self._service.ingest_observation(scope, content=content, source=source)
+        # M-1: who wrote this turn, by the rules fact extraction uses (a machine platform, the board's dispatch
+        # line, Hermes's own notices in the user's seat): ``program``; any other turn: ``person``.
+        origin = turn_origin(content, source, conversation=True)
+        self._service.ingest_observation(scope, content=content, source=source, origin=origin)
 
     # -- tools ------------------------------------------------------------
 
@@ -944,7 +949,8 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
                 return _encode_tool_result({"error": "source must be an object"})
             source = dict(source_value)
             source.setdefault("provider", self.PROVIDER_NAME)
-            view = self._service.ingest_observation(scope, content=content, source=source)
+            # M-1: the agent wrote this itself; a ``source`` key cannot say otherwise.
+            view = self._service.ingest_observation(scope, content=content, source=source, origin=ASSISTANT)
             return _encode_tool_result({
                 "observation_id": view.observation_id,
                 "content": view.content,
