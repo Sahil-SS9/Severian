@@ -548,4 +548,24 @@ change, not done here. The release-gate on/off benchmark runs with the version-b
 | W-17 | dashboard UI/UX rescope | low | COULD — captured 20/11, stale card needs rescope; D4 pending | C5 |
 | W-18 | stored trust tiers | low | COULD — captured 20/11, only on S2/M6 demonstrated need | C6 |
 | W-19 | snapshot import rejects real stores | high | MUST M0 — BUILT (5c36950); WAVE GATE PASS at ec719e8 | M0 / REV MG-1 |
-| W-20 | assistant lines resurface as evidence (self-citation) | medium | SHOULD — captured 23/11, target an upcoming release; not started | — |
+| W-20 | assistant lines resurface as evidence (self-citation) | medium | SHOULD — BUILT 0.6.6 (`SEVERIAN_ASSISTANT_WEIGHTS`: the assistant's lines rank below the user's); see CHANGELOG 0.6.6 | 0.6.6 |
+
+## Decisions recorded 12/12/26 (implementation plan 2026-12-09, J-3)
+
+- **D2: no paid contract benchmark run.** The rule "a change ships only if it beats current Severian on the contract"
+  cannot be met without one, so for that plan it is replaced by the **free proof bar**: off = identical (parity probe,
+  50 frozen queries, both orders), recall time, top-20 parity, the 110-query retrieval screen, machine-written recall
+  (`echo_probe.py`), and `scripts/run_benchmark.py` with no new gate failures. Public numbers stay labelled 0.3.11;
+  nothing in that plan produces a new public number. Not covered: answer quality, multi-hop, abstention.
+- **N7 (no human-review queue): reopened as D4, then closed again on evidence.** Trial 1 reviewed the store's flagged
+  contradictions: none of 100 was a real disagreement (old system notices, a tool's instructions saved as the user's,
+  two true facts), and the owner's own review of 20 more found all "both true": the same conversation message saved
+  twice or with a little more. The review screen was not built. The checker was fixed instead (0.6.10: a saved
+  conversation message is never a contradiction pair; tool-run sessions are program-written): flagged pairs on a copy
+  of the live store 1,241 -> 15. N7 stands: no review queue until a real contradiction rate is shown.
+- **Reminders (`SEVERIAN_ANTICIPATION`) stay off.** In a fair test they fired correctly (30 of 30, none wrong), but
+  the owner's store holds no real instruction for later: of 28,593 active memories, the 25 short messages of his that
+  say "remind me" / "next time I" / "whenever I" all mean "tell me again". Backfilled, the rules would give 1,190
+  memories a trigger, nearly all from pasted reports and bot replies. Evidence:
+  `~/docs/severian-programme/evidence/feature-tests-2026-12/RESULTS.md`.
+
