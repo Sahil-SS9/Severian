@@ -26,6 +26,14 @@ variables; see the Configuration table in the [README](README.md).
   of a sample were "both true", the same message saved twice or with a little more. Plain facts still contradict.
   On a copy of the live store, with this release's labels applied: flagged pairs 200 -> 15 (1,241 before 0.6.10).
 
+### Added
+- **`severian annotate-memories`** gives memories saved before a switch went on what that switch derives for new ones:
+  `--event-time` the time a memory describes (`SEVERIAN_EVENT_TIME`), read against when its message was written, and
+  `--triggers` the reminder trigger of an instruction for later (`SEVERIAN_ANTICIPATION`). Same rules as the write
+  path, no model; message units, maintenance markers and program-written memories are left alone; only empty fields
+  are filled, in short audited transactions (`memory.annotate`). Dry run by default. Store method:
+  `annotate_memories` on both backends.
+
 ### Changed
 - **Reminders switch on without cues.** `SEVERIAN_ANTICIPATION` now turns on instructions-for-later and their
   reminders only; cue generation (a model call per memory) also needs `SEVERIAN_ANTICIPATION_CUES=1`. Cues lost

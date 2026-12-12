@@ -1492,6 +1492,40 @@ def label_origins(
     _emit({"format": "severian-label-origins-v1", "store": kind, **result})
 
 
+@cli.command("annotate-memories")
+def annotate_memories(
+    storage: str | None = typer.Option(None, "--storage", help="A folder holding severian.db (SQLite)."),
+    dsn: str | None = typer.Option(None, "--dsn", help="A PostgreSQL DSN."),
+    triggers: bool = typer.Option(False, "--triggers", help="Fill reminder triggers (SEVERIAN_ANTICIPATION)."),
+    event_time: bool = typer.Option(False, "--event-time", help="Fill event times (SEVERIAN_EVENT_TIME)."),
+    apply: bool = typer.Option(False, "--apply", help="Write them."),
+    scratch: Path | None = typer.Option(
+        None, "--scratch", help="Where a cold SQLite store's private copy is made (default: the user's cache folder)."
+    ),
+) -> None:
+    """Give memories saved before a switch went on what it derives for new ones. A dry run unless --apply is given.
+
+    --triggers gives each instruction for later ("next time I mention X, remind me to Y") the trigger reminders
+    match on; --event-time gives each memory the time it describes, read against when its message was written. Both
+    use the same rules as the write path (no model), skip message units, maintenance markers and program-written
+    memories, and fill only empty fields, in transactions of at most 1,000 memories, each with its own audit row: a
+    second or interrupted run is safe to repeat. A store must be named, with --storage or --dsn (or SEVERIAN_STORAGE /
+    SEVERIAN_DSN). Prints one JSON object (counts only). Exit code 2 on a refusal.
+    """
+    # Imported here: they load the PostgreSQL dialect, which no other command needs.
+    from severian.infrastructure.annotate_memories import run
+    from severian.infrastructure.backfill_memory_sources import NoStore, named_store
+
+    try:
+        kind, target = named_store(storage, dsn)
+        result = run(kind, target, mode="apply" if apply else "dry-run", triggers=triggers, event_time=event_time,
+                     scratch=scratch)
+    except NoStore as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(code=2) from error
+    _emit({"format": "severian-annotate-memories-v1", "store": kind, **result})
+
+
 @cli.command("recall-ledger")
 def recall_ledger(
     storage: str | None = typer.Option(None, "--storage", help="A folder holding severian.db (SQLite)."),

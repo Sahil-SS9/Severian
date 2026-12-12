@@ -80,6 +80,7 @@ from severian.domain.models import (
     Observation,
     Relation,
     Scope,
+    Trigger,
     now,
     revision_lineage,
     source_identity,
@@ -1639,6 +1640,43 @@ class PostgreSQLBackend(TaskNoteStore):
                     counts[f"{record_type}s" if record_type == "observation" else "memories"] += result.rowcount
             if counts["observations"] or counts["memories"]:
                 self._insert_audit_in_transaction(connection, scope, action, scope.collection_id, dict(counts))
+        return counts
+
+    def annotate_memories(
+        self,
+        scope: Scope,
+        *,
+        triggers: Mapping[str, Mapping[str, Any]],
+        event_times: Mapping[str, tuple[datetime, datetime | None]],
+    ) -> dict[str, int]:
+        """Fill empty triggers and event times on active memories of this scope (see the port)."""
+        self._require_scope(scope)
+        active = (
+            records.c.record_type == "memory",
+            *self._scope_predicates(scope),
+            records.c.payload["superseded_by_id"].astext.is_(None),
+        )
+        counts = {"triggers": 0, "event_times": 0}
+        with self.engine.begin() as connection:
+            for memory_id, trigger in triggers.items():
+                result = connection.execute(
+                    update(records)
+                    .where(records.c.id == memory_id, *active, records.c.payload["trigger"].astext.is_(None))
+                    .values(payload=records.c.payload.op("||")(literal(
+                        {"trigger": Trigger.model_validate(dict(trigger)).model_dump(mode="json")}, type_=JSONB)))
+                )
+                counts["triggers"] += result.rowcount
+            for memory_id, (at, until) in event_times.items():
+                change = {"occurred_at": at.isoformat(), "occurred_until": until.isoformat() if until else None}
+                result = connection.execute(
+                    update(records)
+                    .where(records.c.id == memory_id, *active, records.c.payload["occurred_at"].astext.is_(None))
+                    .values(payload=records.c.payload.op("||")(literal(change, type_=JSONB)))
+                )
+                counts["event_times"] += result.rowcount
+            if counts["triggers"] or counts["event_times"]:
+                self._insert_audit_in_transaction(connection, scope, "memory.annotate", scope.collection_id,
+                                                  dict(counts))
         return counts
 
     def close_memory(self, scope: Scope, memory_id: str, *, valid_until: datetime, replaced_by_id: str) -> bool:

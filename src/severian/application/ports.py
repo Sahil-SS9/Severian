@@ -372,6 +372,22 @@ class ScopedCanonicalPort(Protocol):
         brought in line by the caller (``severian label-origins``), which owns the order of the two steps.
         """
         ...
+    def annotate_memories(
+        self,
+        scope: Scope,
+        *,
+        triggers: Mapping[str, Mapping[str, Any]],
+        event_times: Mapping[str, tuple[datetime, datetime | None]],
+    ) -> dict[str, int]:
+        """Fill the write-time annotations of existing memories (``severian annotate-memories``); return the counts.
+
+        ``triggers`` sets ``trigger`` (an instruction for later) and ``event_times`` sets ``occurred_at`` /
+        ``occurred_until`` (when it happened), each only where the field is still empty and only on an ACTIVE memory
+        of this scope: a filled field is never overwritten, so a repeated or overlapping run changes nothing. Ids
+        from another scope match nothing. One transaction; when anything changed, one ``memory.annotate`` audit row
+        with the counts. No outbox event: neither field is indexed.
+        """
+        ...
     def add_memory_sources(self, scope: Scope, memory_id: str, source_ids: Sequence[str]) -> Memory:
         """Add observations to one active memory's sources; return the memory as stored.
 

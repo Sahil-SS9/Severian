@@ -303,6 +303,29 @@ class _FakeRepository:
     def list_trigger_memories(self, scope: Scope) -> list[Memory]:
         return [m for m in self.list_memories(scope) if m.trigger is not None]
 
+    def annotate_memories(
+        self,
+        scope: Scope,
+        *,
+        triggers: Mapping[str, Mapping[str, Any]],
+        event_times: Mapping[str, tuple[datetime, datetime | None]],
+    ) -> dict[str, int]:
+        from severian.domain.models import Trigger
+
+        counts = {"triggers": 0, "event_times": 0}
+        for memory in self.list_memories(scope):
+            if memory.id in triggers and memory.trigger is None:
+                self._memories[self._key(scope, memory.id)] = memory.model_copy(
+                    update={"trigger": Trigger(**dict(triggers[memory.id]))})
+                counts["triggers"] += 1
+            if memory.id in event_times and memory.occurred_at is None:
+                at, until = event_times[memory.id]
+                current = self.get_memory(scope, memory.id)
+                self._memories[self._key(scope, memory.id)] = current.model_copy(
+                    update={"occurred_at": at, "occurred_until": until})
+                counts["event_times"] += 1
+        return counts
+
     def list_memories_history(self, scope: Scope) -> list[Memory]:
         return [m for (rid, *s), m in self._memories.items() if tuple(s) == tuple(scope.model_dump().values())]
 

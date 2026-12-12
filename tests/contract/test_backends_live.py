@@ -1910,3 +1910,41 @@ def test_label_origins_refines_unknown_and_corrects_only_what_it_is_told(backend
     assert actions == ["origin.label", "origin.correct"]
     with pytest.raises(ValueError):
         backend.label_origins(scope, observations={}, memories={}, action="origin.rewrite")
+
+
+def test_annotate_memories_fills_only_empty_fields_of_active_memories(backend: Any) -> None:
+    """0.6.10: existing memories get the reminder trigger and event time later releases derive at write time. Only an
+    empty field is filled, only on an active memory of this scope, and one ``memory.annotate`` audit row records it."""
+    from severian.domain.models import Trigger
+
+    scope = _unique_scope()
+    backend.create_collection(Collection(id=scope.collection_id, tenant_id=scope.tenant_id, name="c"))
+    seen, _job = backend.add_observation_and_enqueue(Observation(scope=scope, content="x"))
+
+    def memory(content: str, **extra: Any) -> Memory:
+        return backend.add_memory(Memory(scope=scope, kind="fact", content=content, source_observation_ids=[seen.id],
+                                         model_id="m", prompt_version="v", confidence=0.9, **extra))
+
+    plain = memory("next time I mention the gym, remind me to book the physio")
+    has = memory("already has one", trigger=Trigger(keywords=["kept"]))
+    old = memory("replaced")
+    newer = memory("replacement")
+    backend.supersede_memory(scope, old.id, newer.id)
+    trigger = {"keywords": ["gym"]}
+    span = (datetime(2026, 5, 3, tzinfo=UTC), datetime(2026, 5, 4, tzinfo=UTC))
+
+    counts = backend.annotate_memories(scope, triggers={plain.id: trigger, has.id: trigger, old.id: trigger},
+                                       event_times={plain.id: span, has.id: span})
+    assert counts == {"triggers": 1, "event_times": 2}
+    got = backend.get_memory(scope, plain.id)
+    assert got.trigger == Trigger(keywords=["gym"]) and got.occurred_at == span[0] and got.occurred_until == span[1]
+    assert backend.get_memory(scope, has.id).trigger == Trigger(keywords=["kept"])  # never overwritten
+    assert backend.get_memory(scope, old.id).trigger is None  # replaced: not active
+    assert [a.action for a in backend.list_audit(scope) if a.action == "memory.annotate"] == ["memory.annotate"]
+
+    again = backend.annotate_memories(scope, triggers={plain.id: {"keywords": ["other"]}},
+                                      event_times={plain.id: span})
+    assert again == {"triggers": 0, "event_times": 0}
+    other = _unique_scope()
+    assert backend.annotate_memories(other, triggers={plain.id: trigger}, event_times={}) == {
+        "triggers": 0, "event_times": 0}
