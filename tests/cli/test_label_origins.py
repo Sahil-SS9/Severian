@@ -108,3 +108,29 @@ def test_postgresql_store(tmp_path: Path) -> None:
         assert repo.get_observation(scope, stored.id).origin == "person"
     finally:
         repo.close()
+
+
+def test_apply_labels_in_short_batches_each_audited(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """P3-R2: one transaction for a whole scope held the live store's write lock for 46.8 s (112,799 rows)."""
+    from severian.infrastructure import label_origins as runner
+
+    monkeypatch.setattr(runner, "BATCH_ROWS", 3)
+    calls: list[int] = []
+    real = SQLiteRepository.label_origins
+
+    def counting(self, scope, *, observations, memories):  # type: ignore[no-untyped-def]
+        calls.append(len(observations) + len(memories))
+        return real(self, scope, observations=observations, memories=memories)
+
+    monkeypatch.setattr(SQLiteRepository, "label_origins", counting)
+    _store(tmp_path / "store")
+    code, body = _run("--storage", str(tmp_path / "store"), "--apply")
+    assert code == 0 and body["labelled"] == {"observations": 4, "memories": 4}
+    assert calls and max(calls) <= 3 and sum(calls) == 8
+    repo = SQLiteRepository(tmp_path / "store" / "severian.db")
+    try:
+        audits = [a for a in repo.list_audit(SCOPE) if a.action == "origin.label"]
+    finally:
+        repo.close()
+    assert len(audits) == len(calls)
+    assert sum(a.metadata["observations"] + a.metadata["memories"] for a in audits) == 8

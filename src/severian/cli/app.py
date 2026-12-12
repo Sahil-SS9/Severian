@@ -1467,10 +1467,12 @@ def label_origins(
     """Label who wrote the rows saved before origin labels existed (M-1). A dry run unless --apply is given.
 
     A store must be named, with --storage or --dsn (or SEVERIAN_STORAGE / SEVERIAN_DSN). The dry run reads only and
-    prints what each active observation and memory would be labelled; --apply writes the labels, scope by scope, with
-    one audit row each. A labelled row is never relabelled, so a second run changes nothing. Imported history stays
-    unknown. Prints one JSON object (counts only). Exit code 2 on a refusal.
+    prints what each active observation and memory would be labelled; --apply writes the labels in short transactions
+    of at most 1,000 rows, each with its own audit row, so the store is never locked for long. A labelled row is never
+    relabelled, so a second or interrupted run is safe to repeat. Imported history stays unknown. Prints one JSON
+    object (counts only). Exit code 2 on a refusal.
     """
+    # Imported here: they load the PostgreSQL dialect, which no other command needs.
     from severian.infrastructure.backfill_memory_sources import NoStore, named_store
     from severian.infrastructure.label_origins import run
 
@@ -1497,6 +1499,7 @@ def recall_ledger(
     Counts only: recalls, items handed over, items the following reply cited by id or reused a run of words from,
     overall and per profile. Prints one JSON object. Exit code 2 on a refusal.
     """
+    # Imported here: they load the PostgreSQL dialect, which no other command needs.
     from severian.infrastructure.backfill_memory_sources import NoStore, named_store
     from severian.infrastructure.recall_report import report
 

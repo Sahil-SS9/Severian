@@ -16,12 +16,13 @@ import os
 from collections.abc import Mapping
 
 from severian.application.userfacts import machine_platforms
+from severian.application.visibility import index_program_turns
 
 __all__ = [
     "BRIEFING_CHARS",
     "BRIEFING_HEADER",
     "BRIEFING_PROFILE",
-    "FINDING_HINT",
+    "finding_hint",
     "briefing_chars",
     "briefing_profile",
     "is_worker_session",
@@ -33,10 +34,15 @@ BRIEFING_CHARS = "SEVERIAN_WORKER_BRIEFING_CHARS"
 _DEFAULT_CHARS, _LOW, _HIGH = 1500, 200, 8000
 
 BRIEFING_HEADER = "[Briefing for this task from {profile}'s memory: the most relevant current facts, capped.]"
-FINDING_HINT = (
-    " This is a worker session: what you find that should be remembered, save with severian_ingest and finding=true;"
-    " the rest of this session is kept for audit only and is not searchable."
+_FINDING_HINT = (
+    " This is a worker session: what you find that should be remembered, save with severian_ingest and finding=true"
 )
+_NOT_SEARCHABLE = "; the rest of this session is kept for audit only and is not searchable"
+
+
+def finding_hint() -> str:
+    """The line a worker's system prompt gets. It says the rest is not searchable only while that is true (M-2 on)."""
+    return _FINDING_HINT + ("." if index_program_turns() else _NOT_SEARCHABLE + ".")
 
 
 def mark_finding(source: dict[str, object], env: Mapping[str, str] | None = None) -> None:

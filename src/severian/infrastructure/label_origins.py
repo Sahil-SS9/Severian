@@ -2,9 +2,9 @@
 
 A store must be named (``--storage FOLDER`` or ``--dsn DSN``, or ``SEVERIAN_STORAGE`` / ``SEVERIAN_DSN``); there is
 no default. A dry run reads only: a cold SQLite store is read from a private copy, as ``index-turns`` does. ``--apply``
-labels, scope by scope, every active observation and memory that has no label yet, with the rules in
-``severian.application.origins``; a labelled row is never relabelled, so a second run changes nothing. Each scope's
-labels land in one transaction with one ``origin.label`` audit row.
+labels every active observation and memory that has no label yet, with the rules in ``severian.application.origins``,
+in transactions of at most ``BATCH_ROWS`` rows, each with one ``origin.label`` audit row; a labelled row is never
+relabelled, so a second or interrupted run changes nothing it already did.
 """
 
 from __future__ import annotations
@@ -24,7 +24,12 @@ from severian.infrastructure.doctor import PrivateCopyError, default_scratch, re
 from severian.infrastructure.postgresql import PostgreSQLBackend
 from severian.infrastructure.sqlite import SQLiteRepository
 
-__all__ = ["describe", "plan_scope", "run"]
+__all__ = ["BATCH_ROWS", "describe", "plan_scope", "run"]
+
+#: Rows labelled per transaction. One transaction per scope held the live store's write lock for 46.8 s on its largest
+#: scope (112,799 rows; P3-R2); at about 0.4 ms a row this keeps each one under half a second, so the bots' writes wait
+#: at most that long. A batch is safe to repeat: a labelled row is never relabelled.
+BATCH_ROWS = 1000
 
 _SCOPES = sa_text(
     "SELECT DISTINCT tenant_id, profile_id, collection_id, agent_id, session_id FROM records "
@@ -70,6 +75,19 @@ def _scopes(repository: Any) -> list[Scope]:
     return [Scope(tenant_id=r[0], profile_id=r[1], collection_id=r[2], agent_id=r[3], session_id=r[4]) for r in rows]
 
 
+def _batches(
+    observations: dict[str, str], memories: dict[str, str]
+) -> list[tuple[dict[str, str], dict[str, str]]]:
+    """The planned labels in transactions of at most ``BATCH_ROWS`` rows: observations first, so a memory is never
+    labelled before the turn it was judged from (an interrupted run leaves only whole, consistent batches)."""
+    rows = [("o", key, value) for key, value in observations.items()] + [("m", k, v) for k, v in memories.items()]
+    out: list[tuple[dict[str, str], dict[str, str]]] = []
+    for start in range(0, len(rows), BATCH_ROWS):
+        chunk = rows[start : start + BATCH_ROWS]
+        out.append(({k: v for t, k, v in chunk if t == "o"}, {k: v for t, k, v in chunk if t == "m"}))
+    return out
+
+
 def _walk(repository: Any, *, apply: bool) -> dict[str, Any]:
     observations: Counter[str] = Counter()
     memories: Counter[str] = Counter()
@@ -80,10 +98,11 @@ def _walk(repository: Any, *, apply: bool) -> dict[str, Any]:
         observations.update(planned_observations.values())
         memories.update(after)
         by_profile.setdefault(scope.profile_id, Counter()).update(after)
-        if apply and (planned_observations or planned_memories):
-            changed = repository.label_origins(scope, observations=planned_observations, memories=planned_memories)
-            labelled["observations"] += changed["observations"]
-            labelled["memories"] += changed["memories"]
+        if apply:
+            for batch_observations, batch_memories in _batches(planned_observations, planned_memories):
+                changed = repository.label_origins(scope, observations=batch_observations, memories=batch_memories)
+                labelled["observations"] += changed["observations"]
+                labelled["memories"] += changed["memories"]
     result: dict[str, Any] = {
         "observations_to_label": dict(sorted(observations.items())),
         "active_memories_by_origin": dict(sorted(memories.items())),
@@ -100,7 +119,8 @@ def run(kind: str, target: str, *, mode: str, scratch: Path | None = None) -> di
     try:
         if mode == "apply":
             repository = writable_repository(kind, target)
-            assert repository is not None
+            if repository is None:  # only for need_index=True, which this command never asks for
+                raise NoStore("refusing: no writable Severian store there")
             try:
                 return {"mode": mode, **_walk(repository, apply=True)}
             finally:

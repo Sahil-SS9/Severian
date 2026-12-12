@@ -36,6 +36,7 @@ from severian.application.factslots import (
     user_words,
 )
 from severian.application.userfacts import FACT_KIND
+from severian.application.visibility import program_written
 from severian.domain.errors import NotFoundError
 from severian.domain.models import Memory, Scope
 
@@ -404,10 +405,14 @@ class TruthResolver:
         done: list[Closure] = []
         self._readings, self._slots, self._words = {}, {}, {}
         try:
-            wanted = [m for m in new_memories if m.valid_until is None and self._worth_checking(m)]
+            # M-2: a program's words never close the person's facts, and are never weighed against them.
+            wanted = [
+                m for m in new_memories
+                if m.valid_until is None and not program_written(m.origin) and self._worth_checking(m)
+            ]
             if not wanted:
                 return done
-            pool = list(self.repository.list_memories(scope))
+            pool = [m for m in self.repository.list_memories(scope) if not program_written(m.origin)]
             gone: set[str] = set()
             for memory in wanted:
                 if memory.id in gone:

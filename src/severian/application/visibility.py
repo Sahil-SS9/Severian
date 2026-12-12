@@ -20,6 +20,7 @@ __all__ = [
     "indexable",
     "program_hidden",
     "program_hidden_payload",
+    "program_written",
 ]
 
 #: ``1`` keeps program-written memories in the indexes and in recall, as before this release (the way back).
@@ -41,6 +42,13 @@ def program_hidden(memory: Memory) -> bool:
     store, in history and in ``get``.
     """
     return normalize_origin(memory.origin) == PROGRAM and not index_program_turns()
+
+
+def program_written(origin: object) -> bool:
+    """``program_hidden`` for anything carrying an origin (an observation, a label): ``True`` when a program wrote it
+    and the old behaviour is not switched back on. Used where a program's words would otherwise enter or change the
+    person's memory (truth resolution, episodes)."""
+    return normalize_origin(origin) == PROGRAM and not index_program_turns()
 
 
 def program_hidden_payload(payload: Mapping[str, Any]) -> bool:

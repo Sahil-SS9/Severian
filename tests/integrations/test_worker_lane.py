@@ -110,3 +110,33 @@ def test_a_marked_finding_is_kept_as_the_assistants_with_its_task(
 def test_a_worker_is_told_how_to_keep_a_finding(bundle: ServiceBundle) -> None:
     assert "finding=true" in _worker(bundle).system_prompt_block()
     assert "finding=true" not in _worker(bundle, platform="discord").system_prompt_block()
+
+
+# -- review findings P3-R3: the briefing stays inside the budget, belongs to its session, and the hint is true -------
+
+
+def test_the_briefing_never_takes_the_block_past_the_budget(
+    bundle: ServiceBundle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SEVERIAN_WORKER_BRIEFING_CHARS", "8000")
+    for budget in (300, 1000, 2500):
+        provider = SeverianMemoryProvider(service=bundle.service, gateway=bundle.gateway, max_context_chars=budget)
+        provider.initialize(session_id="shared", platform="kanban", **WORKER)
+        block = provider.prefetch("Plan the release deploy and its rollback", session_id="shared")
+        assert len(block) <= budget, (budget, len(block))
+
+
+def test_a_recall_for_another_session_does_not_use_up_the_briefing(bundle: ServiceBundle) -> None:
+    from severian.integrations.hermes import ScopeNotEstablishedError
+
+    worker = _worker(bundle)
+    with pytest.raises(ScopeNotEstablishedError):  # refused, as any other session's recall is
+        worker.prefetch("Plan the release deploy and its rollback", session_id="some-other-session")
+    assert BRIEFING_HEADER.format(profile="default") in worker.prefetch(
+        "Plan the release deploy and its rollback", session_id="shared")
+
+
+def test_the_hint_only_promises_what_is_true(bundle: ServiceBundle, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SEVERIAN_INDEX_PROGRAM_TURNS", "1")
+    block = _worker(bundle).system_prompt_block()
+    assert "finding=true" in block and "not searchable" not in block

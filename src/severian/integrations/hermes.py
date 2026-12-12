@@ -32,6 +32,7 @@ import os
 import threading
 import uuid
 from abc import ABC, abstractmethod
+from collections import OrderedDict
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -48,9 +49,9 @@ from severian.application.service import SEARCH_VIEWS, MemoryService
 from severian.application.userfacts import turn_origin
 from severian.application.workerlane import (
     BRIEFING_HEADER,
-    FINDING_HINT,
     briefing_chars,
     briefing_profile,
+    finding_hint,
     is_worker_session,
     mark_finding,
 )
@@ -262,6 +263,8 @@ provider_bundles: list[Any] = []
 # holds this lock, so two providers closing at once cannot shift each other's position (an IndexError, or the wrong
 # bundle forgotten, when each deleted a position found before the other's delete).
 _provider_bundles_lock = threading.Lock()
+# M-5: recalls kept open for their reply at most (more than any real overlap of turns; a timed-out one ages out).
+_OPEN_DELIVERIES = 8
 
 
 class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
@@ -306,8 +309,12 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
         self._session_id: str | None = None
         # Step 4: reminders already shown in the current session (memory ids), so none repeats.
         self._reminded: set[str] = set()
-        # M-5 (SEVERIAN_RECALL_LEDGER): the last block handed over in this session, until the turn that follows it.
-        self._last_delivery: tuple[str, list[tuple[str, str]]] | None = None
+        # M-5 (SEVERIAN_RECALL_LEDGER): blocks handed over and not yet answered, oldest first, by recall id: (the
+        # question's hash, the items). Hermes saves turns in the background, so the next recall can land before the
+        # last turn is saved; a reply is paired with the oldest open recall made for its own message (the same message
+        # twice pairs in order). Recall and save run on different threads: hence the lock.
+        self._deliveries: OrderedDict[str, tuple[str, list[tuple[str, str]]]] = OrderedDict()
+        self._deliveries_lock = threading.Lock()
         self._briefed = False  # M-4: a worker session is briefed at its first recall only
         # R-9: the stage timings of the last recall (milliseconds only), read by tools and probes.
         self.last_recall_timings: dict[str, Any] | None = None
@@ -546,14 +553,14 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
         if self._scope is None:
             return block
         if is_worker_session(self._platform):
-            block += FINDING_HINT  # M-4
+            block += finding_hint()  # M-4
         scope_args = ", ".join(f"{dimension}={getattr(self._scope, dimension)}" for dimension in _SCOPE_DIMS)
         return f"{block} Pass these exact scope arguments to every memory tool: {scope_args}."
 
     def prefetch(self, query: str, *, session_id: str = "", **kwargs: Any) -> str:
         """Source-cited bounded context, plus at most two due reminders (Step 4, off by default)."""
         briefing = self._briefing(query, session_id=session_id)
-        if briefing:
+        if briefing:  # at most half the budget (``_briefing``), so the room left is always positive
             room = self._max_context_chars - len(briefing) - 2
             context = self._prefetch_context(query, session_id=session_id, budget=room, header=False, **kwargs)
             context = f"{briefing}\n\n{context}" if context else briefing
@@ -572,18 +579,22 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
         """
         if self._briefed or not is_worker_session(self._platform):
             return ""
+        if session_id and session_id != self._session_id:
+            return ""  # another session's recall: this one's briefing is still to come
         self._briefed = True
         profile = briefing_profile()
         scope = self._require_scope()
         if not profile or profile == scope.profile_id or not isinstance(query, str) or not query.strip():
             return ""
-        if session_id and session_id != self._session_id:
+        # The briefing takes at most half the block, so the worker's own recall always keeps the other half.
+        cap = min(briefing_chars(), self._max_context_chars // 2) - len(BRIEFING_HEADER.format(profile=profile)) - 1
+        if cap < 64:
             return ""
         main = Scope(tenant_id=scope.tenant_id, profile_id=profile, collection_id="profile", agent_id=profile,
                      session_id="shared")
         try:
             hits = self._service.search(main, query=query, limit=5)
-            block = self._service.assemble_context(main, hits, max_chars=briefing_chars(), query=query) if hits else ""
+            block = self._service.assemble_context(main, hits, max_chars=cap, query=query) if hits else ""
         except Exception:
             logger.warning("severian worker briefing failed; recalling without it", exc_info=True)
             return ""
@@ -591,29 +602,37 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
 
     def _record_delivery(self, query: str, context: str) -> None:
         """M-5: note what this recall handed over (ids and counts). Never lets a failure reach the recall."""
-        self._last_delivery = None
         if not context or not self._writes_enabled or not recall_ledger_enabled():
             return
         items = delivered_items(context)
         if not items:
             return
         recall_id = str(uuid.uuid4())
+        key = query_hash(query)
         metadata = {"ids": [cited for cited, _text in items], "items": len(items), "chars": len(context),
-                    "query_sha": query_hash(query), "session": self._session_id or ""}
+                    "query_sha": key, "session": self._session_id or ""}
         try:
             self._service.record_recall(self._require_scope(), action="recall.delivered", recall_id=recall_id,
                                         metadata=metadata)
         except Exception:
             logger.warning("severian recall ledger: could not record a delivery", exc_info=True)
             return
-        self._last_delivery = (recall_id, items)
+        with self._deliveries_lock:
+            self._deliveries[recall_id] = (key, items)
+            while len(self._deliveries) > _OPEN_DELIVERIES:
+                self._deliveries.popitem(last=False)  # a recall whose turn never came (a timed-out prefetch)
 
-    def _record_use(self, reply: str) -> None:
-        """M-5: after the turn, note which delivered items the reply used. Never lets a failure reach the turn."""
-        delivery, self._last_delivery = self._last_delivery, None
-        if delivery is None or not recall_ledger_enabled():
+    def _record_use(self, message: str, reply: str) -> None:
+        """M-5: after the turn, note which items the recall for this message handed over the reply used. Never lets a
+        failure reach the turn."""
+        if not recall_ledger_enabled():
             return
-        recall_id, items = delivery
+        key = query_hash(message)
+        with self._deliveries_lock:
+            recall_id = next((rid for rid, (asked, _items) in self._deliveries.items() if asked == key), None)
+            if recall_id is None:
+                return
+            _asked, items = self._deliveries.pop(recall_id)
         try:
             self._service.record_recall(self._require_scope(), action="recall.used", recall_id=recall_id,
                                         metadata={"used": used_items(reply, items), "delivered": len(items)})
@@ -804,7 +823,7 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
         # line, Hermes's own notices in the user's seat): ``program``; any other turn: ``person``.
         origin = turn_origin(content, source, conversation=True)
         self._service.ingest_observation(scope, content=content, source=source, origin=origin)
-        self._record_use(assistant_content)
+        self._record_use(user_content, assistant_content)
 
     # -- tools ------------------------------------------------------------
 

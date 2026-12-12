@@ -94,11 +94,16 @@ def test_a_revised_turn_keeps_its_label(bundle: ServiceBundle) -> None:
     assert bundle.repository.get_observation(scope, revised.id).origin == PERSON
 
 
-def test_an_episode_of_mixed_turns_is_mixed(bundle: ServiceBundle) -> None:
+def test_an_episode_of_mixed_turns(bundle: ServiceBundle, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A program's turns are left out of an episode (M-2), so it is the person's; with the old behaviour switched
+    back on they are summarised too, and the episode is mixed."""
     scope = _scope()
     for turn in range(1, 4):
         _say(bundle, scope, f"person line {turn}", origin=PERSON, turn=turn)
     _say(bundle, scope, "work kanban task t_0000abcd", origin=PROGRAM, turn=4)
+    episode = EpisodeService(bundle.repository).consolidate_session(scope)
+    assert episode is not None and episode.origin == PERSON and "t_0000abcd" not in episode.content
+    monkeypatch.setenv("SEVERIAN_INDEX_PROGRAM_TURNS", "1")
     episode = EpisodeService(bundle.repository).consolidate_session(scope)
     assert episode is not None and episode.origin == MIXED
 

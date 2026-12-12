@@ -9,14 +9,18 @@ variables; see the Configuration table in the [README](README.md).
 - **The worker memory lane** (M-4). A worker session (kanban, the scheduler, or a platform named in
   `SEVERIAN_FACTS_SKIP_PLATFORMS`) is briefed at its first recall with the most relevant current facts for its task
   from the main profile's own memory (`SEVERIAN_WORKER_BRIEFING_PROFILE`; same tenant only; capped by
-  `SEVERIAN_WORKER_BRIEFING_CHARS`, default 1,500, inside the context budget). It keeps what it marks:
+  `SEVERIAN_WORKER_BRIEFING_CHARS`, default 1,500, and never more than half the context budget). It keeps what it
+  marks:
   `severian_ingest(..., finding=true)` (and the MCP tool's `finding`) saves the finding as the assistant's, with
   `event: finding` and the kanban task id (`HERMES_KANBAN_TASK`), and that is what later recall finds; the rest of the
-  session is a program's (M-2) and kept for audit only. Its system prompt says so.
+  session is a program's (M-2) and kept for audit only. Its system prompt says so (and does not, with
+  `SEVERIAN_INDEX_PROGRAM_TURNS=1`, claim the rest is unsearchable).
 - **What recall handed over, and whether the reply used it** (M-5, `SEVERIAN_RECALL_LEDGER`, off by default;
   measurement only). For each block the Hermes provider hands over, one `recall.delivered` audit row: the cited ids in
   the order shown, counts, and a hash of the question. After the turn, one `recall.used` row: the delivered items the
-  reply cited by id or repeated six consecutive words from. No memory text and no question text is stored, nothing
+  reply cited by id or repeated six consecutive words from. A reply is paired with the recall made for its own
+  message (Hermes saves turns in the background, so the next recall can come first). No memory text and no question
+  text is stored, nothing
   ranks on it, and a failure to record never breaks a recall. `severian recall-ledger [--storage | --dsn] [--days 7]`
   reads it back as totals per profile (read-only; a cold SQLite store is read from a private copy).
 - **Recalled text is handed over as data, each item marked with who wrote it** (M-3, `SEVERIAN_CONTEXT_ORIGIN`, on by
@@ -31,13 +35,16 @@ variables; see the Configuration table in the [README](README.md).
 - **Memories written only by programs stay out of search** (M-2): a memory labelled `program` (a scheduler's or the
   kanban board's prompt, Hermes's own notices, the reply to them, Severian's maintenance markers) is kept in the store,
   in history and in `get`, but is not in the keyword or vector index and never comes back through recall-all, the
-  neighbour read, the fill, name links, the graph, reminders or the context assembler, and the dream passes do not read
-  it. `mixed`, `unknown` and unlabelled rows are always kept. One rule (`severian.application.visibility`) decides for
+  neighbour read, the fill, name links, the graph, reminders or the context assembler. Nothing a program wrote changes
+  or joins the person's memory either: the dream passes do not read it, truth resolution never lets it close (or weighs
+  it against) the person's facts, and an episode summary leaves its turns out. `mixed`, `unknown` and unlabelled rows
+  are always kept. One rule (`severian.application.visibility`) decides for
   every index write, `rebuild-vectors`, the message-unit backfill, the store audit and `prune-index`; after
   `label-origins --apply` the audit reports the leftover rows of program memories as orphans and `severian prune-index
   --apply` removes them. `SEVERIAN_INDEX_PROGRAM_TURNS=1` restores the old behaviour (search results identical to a
-  store with no labels). On a copy of the live store this leaves 27.7% of active memories out of search: 13% on the
-  main profile, 77 to 98% on worker profiles.
+  store with no labels). On a copy of the live store this leaves 26.9% of active memories out of search (27,269 of
+  101,368): 13% on the main profile, 77 to 99% on worker profiles. There, the audit then reported exactly those
+  27,269 rows in each index as orphans, and `prune-index --apply` removed them.
 - **Every observation and memory records who wrote it** (M-1): `origin` is `person`, `assistant`, `tool`, `program`,
   `mixed` or `unknown`. It is declared where text enters, never read from `source` or from model output:
   `ingest_observation(origin=...)`, the API's `origin` field, the SDK's `origin=` and `severian ingest --origin`
@@ -45,13 +52,16 @@ variables; see the Configuration table in the [README](README.md).
   platform, the kanban dispatch line, Hermes's own notices in the user's seat: `program`; any other turn: `person`),
   its own ingest tool and MCP ingest `assistant`, and a delegation's result `tool`. Everything derived from a turn
   inherits its label; a message unit takes its speaker's (a program's run stays a program's); Severian's maintenance
-  markers are `program`; an episode of mixed turns is `mixed`. Rows written before this release carry no label and
-  read as `unknown`; 0.6.8 reads rows written by this release unchanged (the new field is ignored).
+  markers are `program`. Rows written before this release carry no label and read as `unknown`. 0.6.8 reads rows
+  written by this release without error, but drops the label when it rewrites a whole row: upgrade every writer
+  before labelling (`label-origins` refills an emptied label).
 - **`severian label-origins [--storage FOLDER | --dsn DSN] [--apply]`** labels those older rows with the same rules
-  (dry run by default; a cold SQLite store is read from a private copy; a labelled row is never relabelled; one
-  `origin.label` audit row per scope). Only turns the Hermes provider wrote are judged; imported history stays
-  `unknown`. On a copy of the live store (101,368 active memories) it finds 27.7% written by programs with the
-  December census's platform rule (that census: 27.2% of 98,020).
+  (dry run by default; a cold SQLite store is read from a private copy; a labelled row is never relabelled). It
+  writes in transactions of at most 1,000 rows, each with its own `origin.label` audit row, so the store is never
+  locked for long: on a copy of the live store, 329 transactions, the longest 1.05 s, 83 s in all. Only turns the
+  Hermes provider wrote are judged; imported history stays `unknown`. On that copy (101,368 active memories) it
+  labels 26.9% as written by programs, 27.7% with `api_server` named in `SEVERIAN_FACTS_SKIP_PLATFORMS` as the
+  fleet's fact filter names it (the December census: 27.2% of 98,020).
 
 ### Fixed
 - **Truth resolution reads each memory's text once per pass** (`SEVERIAN_TRUTH_RESOLUTION`). Deciding which saved

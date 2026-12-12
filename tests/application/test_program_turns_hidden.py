@@ -194,3 +194,40 @@ def test_rebuild_vectors_leaves_program_memories_out(tmp_path: Path, monkeypatch
     with sqlite3.connect(tmp_path / "s.vec") as connection:
         indexed = {row[0] for row in connection.execute("SELECT memory_id FROM memory_vectors")}
     assert program_ids and not (program_ids & indexed)
+
+
+# -- review finding P3-R1: nothing a program wrote changes or joins the person's memory ------------------------------
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgresql"])
+def test_a_programs_claim_never_closes_the_persons_fact(
+    backend: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in [n for n in os.environ if n.startswith("SEVERIAN_") and n != "SEVERIAN_PG_DSN"]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("SEVERIAN_TRUTH_RESOLUTION", "1")  # read when the service is built
+    bundle = _make(backend, tmp_path)
+    scope = _scope()
+    try:
+        for number, (said, origin) in enumerate([("I live in Bath.", PERSON), ("I live in York.", PROGRAM)], 1):
+            bundle.service.ingest_observation(
+                scope, content=f"[2026/12/0{number} (Tue) 10:00] user: {said}\nassistant: Okay.",
+                source={"session_id": "chat-1", "turn": number}, origin=origin)
+            _drain(bundle)
+        bath = [m for m in bundle.repository.list_memories(scope) if "Bath" in m.content and m.kind == "fact"]
+        assert bath and all(m.valid_until is None for m in bath)  # still the person's current fact
+    finally:
+        bundle.close()
+
+
+def test_an_episode_never_carries_a_programs_text(bundle: ServiceBundle) -> None:
+    from severian.application.episodes import EpisodeService
+
+    scope = _scope()
+    _conversation(bundle, scope)
+    bundle.service.ingest_observation(  # a fourth turn: three of the person's, enough for an episode
+        scope, content="[2026/12/01 (Tue) 10:04] user: I store the kayak in the garage.\nassistant: Okay.",
+        source={"session_id": "chat-1", "turn": 4}, origin=PERSON)
+    episode = EpisodeService(bundle.repository).consolidate_session(scope)
+    assert episode is not None and "zanzibarquartz" not in episode.content
+    assert episode.origin == PERSON

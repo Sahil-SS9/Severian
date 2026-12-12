@@ -43,7 +43,9 @@ from typing import Any, Protocol, cast, runtime_checkable
 
 from severian.application.visibility import SearchableMemories
 from severian.domain.models import Memory, Scope
-from severian.infrastructure.vector import plan_scope_sync
+from severian.infrastructure.embedding_metadata import metadata_from_dict, same_space
+from severian.infrastructure.embedding_registry import resolve_embedding_metadata
+from severian.infrastructure.vector import VECTOR_STORAGE_FORMAT, plan_scope_sync
 
 
 @runtime_checkable
@@ -554,10 +556,6 @@ def sqlite_vectors_compatible(path: str | Path, embedding: Any) -> tuple[bool, s
     In place needs the packed-float32 format and the same embedding space (or an empty index).
     A missing file is compatible (the repair creates it).
     """
-    from severian.infrastructure.embedding_metadata import metadata_from_dict, same_space
-    from severian.infrastructure.embedding_registry import resolve_embedding_metadata
-    from severian.infrastructure.vector import VECTOR_STORAGE_FORMAT
-
     target = Path(path)
     if not target.exists():
         return True, "no index yet"

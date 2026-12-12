@@ -26,6 +26,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from severian.application.ports import CanonicalRepository
+from severian.application.visibility import program_written
 from severian.domain.models import Memory, Observation, Scope, inherited_origin
 
 # Budget for an episode summary: hard cap on content length so a
@@ -113,7 +114,8 @@ class EpisodeService:
         the memrefine pattern). Without a gateway the deterministic
         summary is always used — fully local and reproducible.
         """
-        observations = self._repository.list_observations(scope)
+        # M-2: an episode is the conversation's, so a program's turns are not part of it (it is searchable).
+        observations = [o for o in self._repository.list_observations(scope) if not program_written(o.origin)]
         if len(observations) < MIN_OBSERVATIONS_FOR_EPISODE:
             return None
         source_ids = [obs.id for obs in observations]

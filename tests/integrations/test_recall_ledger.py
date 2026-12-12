@@ -155,3 +155,36 @@ def test_the_report_on_postgresql() -> None:
                                                         "recalls_with_a_reply": 1}
     finally:
         bundle.close()
+
+
+def test_a_reply_is_paired_with_the_recall_for_its_own_message(made) -> None:  # type: ignore[no-untyped-def]
+    """P3-R4: Hermes saves turns in the background, so the next recall can land before the last turn is saved."""
+    bundle, provider = made
+    provider.prefetch("Where do I keep my kayak?", session_id="shared")
+    provider.prefetch("What colour is it?", session_id="shared")  # the next turn's recall, before the save
+    provider.sync_turn("Where do I keep my kayak?", "At the boathouse on Lake Windermere all winter, I think.")
+    provider.sync_turn("What colour is it?", "Red.")
+    delivered = {a.metadata["query_sha"]: a.target_id for a in _rows(bundle, "recall.delivered")}
+    used = {a.target_id: a.metadata["used"] for a in _rows(bundle, "recall.used")}
+    from severian.application.recallledger import query_hash
+
+    first, second = delivered[query_hash("Where do I keep my kayak?")], delivered[query_hash("What colour is it?")]
+    assert used[first] and used[second] == []
+
+
+def test_a_turn_with_no_recall_records_no_use(made) -> None:  # type: ignore[no-untyped-def]
+    bundle, provider = made
+    provider.prefetch("Where do I keep my kayak?", session_id="shared")
+    provider.sync_turn("Something else entirely", "At the boathouse on Lake Windermere all winter, I think.")
+    assert _rows(bundle, "recall.used") == []
+
+
+def test_the_same_message_twice_pairs_in_order(made) -> None:  # type: ignore[no-untyped-def]
+    bundle, provider = made
+    provider.prefetch("Where do I keep my kayak?", session_id="shared")
+    provider.prefetch("Where do I keep my kayak?", session_id="shared")
+    provider.sync_turn("Where do I keep my kayak?", "At the boathouse on Lake Windermere all winter, I think.")
+    provider.sync_turn("Where do I keep my kayak?", "I already said.")
+    delivered = [a.target_id for a in _rows(bundle, "recall.delivered")]
+    used = [(a.target_id, bool(a.metadata["used"])) for a in _rows(bundle, "recall.used")]
+    assert used == [(delivered[0], True), (delivered[1], False)]
