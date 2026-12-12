@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any
 
+from severian.application.visibility import indexable
 from severian.domain.errors import NotFoundError
 from severian.domain.models import Scope
 from severian.infrastructure.audit import AuditReport, ScopeKey
@@ -67,7 +68,8 @@ def apply_prune(bundle: Any, plan: Plan) -> dict[str, Any]:
 
 
 def _is_active(repository: Any, scope: Scope, memory_id: str) -> bool:
+    """Whether the memory belongs in the indexes now: an active head the M-2 rule does not leave out."""
     try:
-        return bool(repository.get_memory(scope, memory_id).superseded_by_id is None)
+        return indexable(repository.get_memory(scope, memory_id))
     except NotFoundError:
         return False

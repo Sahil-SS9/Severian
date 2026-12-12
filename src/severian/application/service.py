@@ -60,6 +60,7 @@ from severian.application.retrieval import (
 from severian.application.statements import assess_truth, drop_replaced
 from severian.application.truthresolution import truth_resolution_enabled
 from severian.application.userfacts import FACT_KIND, FACTS_JOB, user_facts_enabled, user_text
+from severian.application.visibility import program_hidden
 from severian.domain.errors import ConflictError, NotFoundError
 from severian.domain.models import ERASED, Memory, Observation, Scope, TaskNote, TruthState
 
@@ -579,7 +580,7 @@ class MemoryService:
         if not self._anticipation:
             return []
         context = DueContext(tool=tool, path=path, repo=repo, message=message)
-        candidates = self._repository.list_trigger_memories(scope)
+        candidates = [m for m in self._repository.list_trigger_memories(scope) if not program_hidden(m)]  # M-2
         return [
             DueView(memory.id, memory.content, tuple(memory.source_observation_ids))
             for memory in match_due(candidates, context, limit=limit)
@@ -841,8 +842,8 @@ class MemoryService:
         items: list[ContextItem] = []
         for hit in hits:
             memory = self._repository.get_memory(scope, hit.memory_id)
-            if is_marker(memory):
-                # C1: a maintenance marker is never rendered as the user's memory.
+            if is_marker(memory) or program_hidden(memory):
+                # C1: a maintenance marker is never rendered as the user's memory (M-2: nor a program's text).
                 continue
             observation: Observation | None = None
             quote = None
@@ -926,8 +927,8 @@ class MemoryService:
         }
         for hit in hits:
             memory = fetched.get(hit.memory_id) or self._repository.get_memory(scope, hit.memory_id)
-            if is_marker(memory):
-                # C1: a marker handed in by id is dropped, exactly as search would have dropped it.
+            if is_marker(memory) or program_hidden(memory):
+                # C1 / M-2: a marker or a program's text handed in by id is dropped, exactly as search drops it.
                 continue
             results.append(
                 RetrievalResult(

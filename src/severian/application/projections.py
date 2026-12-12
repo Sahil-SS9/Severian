@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
 from severian.application.ports import CanonicalRepository, LexicalIndex
+from severian.application.visibility import SearchableMemories, program_hidden
 from severian.domain.errors import NotFoundError
 from severian.domain.hits import VectorHit
 from severian.domain.models import Event, Memory, Scope
@@ -152,9 +153,9 @@ class ProjectionCoordinator:
             except NotFoundError:
                 deletes.append(memory_id)
                 continue
-            if current.superseded_by_id is None:
+            if current.superseded_by_id is None and not program_hidden(current):
                 upserts.append(current)
-            else:
+            else:  # superseded, erased, or written by a program only (M-2): not in the indexes
                 deletes.append(memory_id)
         if upserts:
             self.lexical.upsert_many(upserts)
@@ -173,20 +174,22 @@ class ProjectionCoordinator:
         # curve's second-order cost: repeated rebuilds per query).
         # Digest comparison is cheap (one list + hash) vs. full
         # clear+reinsert of every memory.
+        # M-2: the indexes are rebuilt from what they hold (``SearchableMemories``), never from program-only rows.
+        searchable = SearchableMemories(self.repository)
         try:
-            current = _content_digest(self.repository.list_memories(scope))
+            current = _content_digest(searchable.list_memories(scope))
         except Exception:
             current = None  # conservative: rebuild on any digest error
         scope_key = json.dumps(scope.model_dump(), sort_keys=True)
         if current is not None and current == self._last_digest.get(scope_key, None):
             return
-        self.lexical.rebuild(self.repository, scope)
-        self.vector.rebuild(self.repository, scope)
+        self.lexical.rebuild(searchable, scope)
+        self.vector.rebuild(searchable, scope)
         if current is not None:
             self._last_digest[scope_key] = current
 
     def status(self, scope: Scope) -> ProjectionStatus:
-        canonical = self.repository.list_memories(scope)
+        canonical = SearchableMemories(self.repository).list_memories(scope)  # what the indexes should hold
         canonical_digest = _content_digest(canonical)
         lexical_digest = self.lexical.digest(scope)
         vector_digest = self.vector.digest(scope)

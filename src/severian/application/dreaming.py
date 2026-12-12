@@ -51,6 +51,7 @@ from severian.application.dreamtriage import (
 from severian.application.dreamwriter import DreamWriter
 from severian.application.message_units import MESSAGE_UNIT_KIND
 from severian.application.ports import CanonicalRepository
+from severian.application.visibility import program_hidden
 from severian.domain.errors import ConflictError, NotFoundError
 from severian.domain.models import PROGRAM, Memory, Scope
 from severian.domain.text import STOPWORDS
@@ -94,7 +95,9 @@ def _dream_input(repository: CanonicalRepository, scope: Scope, exclude_kinds: C
     return [
         memory
         for memory in repository.list_memories(scope)
-        if memory.kind not in exclude_kinds and memory.kind != MESSAGE_UNIT_KIND
+        # M-2: a program-written memory is never read: merging it into a person's memory would pass a program's
+        # words off as the person's, and a person's words merged into it would leave the search indexes with it.
+        if memory.kind not in exclude_kinds and memory.kind != MESSAGE_UNIT_KIND and not program_hidden(memory)
     ]
 
 

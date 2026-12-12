@@ -16,6 +16,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any, cast
 
+from severian.application.visibility import program_hidden
 from severian.domain.models import Memory, Observation, Scope, unit_origin
 
 MESSAGE_UNIT_KIND = "message_unit"
@@ -342,7 +343,10 @@ def migrate_message_units(
                 # freshly built candidates instead (0.6.3) put every unit in the indexes again
                 # under new random ids on a re-run (orphan FTS and vector rows).
                 built = {unit.id for unit in units}
-                all_units.extend(memory for memory in stored if memory.id in built and memory.superseded_by_id is None)
+                all_units.extend(
+                    memory for memory in stored
+                    if memory.id in built and memory.superseded_by_id is None and not program_hidden(memory)  # M-2
+                )
         if rebuild is not None and all_units:
             # Index only the units; a full scope rebuild would re-encode every
             # existing memory and turn a backfill into an hours-long model job.

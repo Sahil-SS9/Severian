@@ -6,6 +6,16 @@ variables; see the Configuration table in the [README](README.md).
 ## [Unreleased]
 
 ### Added
+- **Memories written only by programs stay out of search** (M-2): a memory labelled `program` (a scheduler's or the
+  kanban board's prompt, Hermes's own notices, the reply to them, Severian's maintenance markers) is kept in the store,
+  in history and in `get`, but is not in the keyword or vector index and never comes back through recall-all, the
+  neighbour read, the fill, name links, the graph, reminders or the context assembler, and the dream passes do not read
+  it. `mixed`, `unknown` and unlabelled rows are always kept. One rule (`severian.application.visibility`) decides for
+  every index write, `rebuild-vectors`, the message-unit backfill, the store audit and `prune-index`; after
+  `label-origins --apply` the audit reports the leftover rows of program memories as orphans and `severian prune-index
+  --apply` removes them. `SEVERIAN_INDEX_PROGRAM_TURNS=1` restores the old behaviour (search results identical to a
+  store with no labels). On a copy of the live store this leaves 27.7% of active memories out of search: 13% on the
+  main profile, 77 to 98% on worker profiles.
 - **Every observation and memory records who wrote it** (M-1): `origin` is `person`, `assistant`, `tool`, `program`,
   `mixed` or `unknown`. It is declared where text enters, never read from `source` or from model output:
   `ingest_observation(origin=...)`, the API's `origin` field, the SDK's `origin=` and `severian ingest --origin`

@@ -24,6 +24,7 @@ from severian.application.ports import CanonicalRepository, LexicalIndex
 from severian.application.projections import VectorProjection
 from severian.application.replytrim import asks_what_was_said, fit_contents
 from severian.application.sufficiency import sufficiency_enabled, sufficiency_note
+from severian.application.visibility import program_hidden
 from severian.domain.errors import NotFoundError
 from severian.domain.models import Memory, Scope
 from severian.domain.text import STOPWORDS, porter_stem
@@ -372,7 +373,7 @@ class RetrievalService:
             memories = [
                 memory
                 for memory in self.repository.list_memories(scope)
-                if not is_marker(memory) and not _unit_hidden(memory)
+                if not is_marker(memory) and not _unit_hidden(memory) and not program_hidden(memory)
             ]
             return [
                 RetrievalResult(
@@ -428,9 +429,10 @@ class RetrievalService:
         candidates = {memory.id: memory for memory in self.repository.get_memories(scope, sorted(ids))}
         for memory_id in ids:
             memory = candidates.get(memory_id) or self.repository.get_memory(scope, memory_id)
-            if is_marker(memory):
+            if is_marker(memory) or program_hidden(memory):
                 # C1: a marker is never a search result, so it must not consume a rank position
-                # or a result slot either.
+                # or a result slot either. M-2: nor is a program-written memory, even through an index
+                # row left from before its label (until `severian label-origins` prunes it).
                 continue
             if memory.superseded_by_id is not None:
                 # 0.6.7: a replaced memory belongs to no index (ProjectionCoordinator._converge keeps
@@ -565,8 +567,8 @@ class RetrievalService:
                     if hit.memory_id in present:
                         continue
                     memory = self.repository.get_memory(scope, hit.memory_id)
-                    if is_marker(memory) or memory.superseded_by_id is not None:
-                        # The same two skips as the main loop in ``search``: a marker is never a result,
+                    if is_marker(memory) or program_hidden(memory) or memory.superseded_by_id is not None:
+                        # The same skips as the main loop in ``search``: a marker is never a result,
                         # and a replaced memory (a leftover index row; 0.6.7) never comes back by a link.
                         continue
                     if as_of is not None and not self._known_by(scope, memory, as_of):
@@ -659,8 +661,8 @@ class RetrievalService:
                 window_ids.update(neighbour_id for _order, neighbour_id in turns[low:high])
         memories_by_observation: dict[str, list[Memory]] = {}
         for memory in self.repository.list_memories_for_observations(scope, sorted(window_ids)):
-            if is_marker(memory) or _unit_hidden(memory):
-                # C1: the neighbour read is a direct repository read, so it applies the same rule.
+            if is_marker(memory) or _unit_hidden(memory) or program_hidden(memory):
+                # C1 / M-2: the neighbour read is a direct repository read, so it applies the same rules.
                 # 0.6.4: so does switch-off for S1 message units.
                 continue
             for observation_id in memory.source_observation_ids:

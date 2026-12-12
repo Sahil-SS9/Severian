@@ -36,6 +36,7 @@ from collections.abc import Sequence
 from typing import Protocol
 
 from severian.application.retrieval import RetrievalResult
+from severian.application.visibility import program_hidden
 from severian.domain.models import Memory, Observation, Scope
 
 
@@ -196,6 +197,8 @@ def neighbour_memories(
                 continue
             if drop_closed and memory.valid_until is not None:
                 continue  # a newer fact closed it: history, not current (service._apply_closures)
+            if program_hidden(memory):
+                continue  # M-2: a program's text is never filled back in beside a person's turn
             shown.add(memory.id)
             appended.append(memory)
     return appended

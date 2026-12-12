@@ -34,6 +34,7 @@ from datetime import UTC, datetime
 
 from severian.application.eventtime import relation_event_time_enabled
 from severian.application.ports import CanonicalRepository
+from severian.application.visibility import program_hidden
 from severian.domain.models import Entity, Memory, Relation, Scope
 
 _TOKEN_RE = re.compile(r"[\w]+", flags=re.UNICODE)
@@ -194,6 +195,8 @@ class GraphRetrievalService:
         hits: list[RelatedMemory] = []
         seen_memory_ids: set[str] = set()
         for memory in self._repository.list_memories(scope):
+            if program_hidden(memory):  # M-2: a program's text is not a memory to relate
+                continue
             content_tokens = _content_tokens(memory.content)
             best: tuple[int, str] | None = None
             for entity in entities:

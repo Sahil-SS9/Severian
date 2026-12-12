@@ -109,8 +109,15 @@ def test_repeated_curation_converges(bundle: ServiceBundle) -> None:
     assert [m.id for m in markers_after_second] == [m.id for m in markers_after_first]
 
 
-def test_curation_would_grow_without_the_marker_exclusion(bundle: ServiceBundle) -> None:
-    """The exclusion is load-bearing: a marker that scores itself changes its own counts."""
+def test_curation_would_grow_without_the_marker_exclusion(
+    bundle: ServiceBundle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The exclusion is load-bearing: a marker that scores itself changes its own counts.
+
+    Since 0.6.9 a marker is also labelled ``program`` and the dream passes skip program memories (M-2), a second
+    guard; the old behaviour (``SEVERIAN_INDEX_PROGRAM_TURNS=1``) isolates the marker exclusion this test is about.
+    """
+    monkeypatch.setenv("SEVERIAN_INDEX_PROGRAM_TURNS", "1")
     remember(bundle, "the user keeps a steel kettle")
     service = CurationService(bundle.repository)
     service.curate(SCOPE)

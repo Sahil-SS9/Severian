@@ -30,6 +30,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from severian.application.visibility import program_hidden_payload
 from severian.domain.models import ERASED, Scope
 
 __all__ = ["AuditFinding", "AuditReport", "audit_store", "repair_store"]
@@ -201,7 +202,9 @@ def audit_store(database: Path, fts: Path, vectors: Path, *, now: datetime | Non
 
     active: dict[ScopeKey, dict[str, dict[str, Any]]] = defaultdict(dict)
     for memory_id, payload in memories.items():
-        if payload.get("superseded_by_id") is None:
+        # What the indexes should hold: active heads, less program-only memories (M-2). The rows of a memory the
+        # rule leaves out are reported as orphans, so ``severian prune-index`` is the one way to clear them.
+        if payload.get("superseded_by_id") is None and not program_hidden_payload(payload):
             active[memory_scope[memory_id]][memory_id] = payload
 
     _check_sources(report, memories, memory_scope, observations, relations, entities)

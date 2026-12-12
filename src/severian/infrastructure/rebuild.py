@@ -39,8 +39,9 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Protocol, cast, runtime_checkable
 
+from severian.application.visibility import SearchableMemories
 from severian.domain.models import Memory, Scope
 from severian.infrastructure.vector import plan_scope_sync
 
@@ -398,6 +399,8 @@ def _repair_targets(
 
 def plan_vector_repair(index: RepairableIndex, repository: RebuildSource, scope: Scope | None) -> RepairPlan:
     """Count what ``repair_vectors_in_place`` would change. Reads only; writes nothing."""
+    # M-2: the index holds what search may return; a program-only memory is never written into it.
+    repository = cast(RebuildSource, SearchableMemories(repository))
     scopes, leftovers = _repair_targets(index, repository, scope)
     totals = dict.fromkeys(
         ("active", "present", "missing", "stale", "orphans", "relabel", "to_encode", "chars", "long"), 0
@@ -449,6 +452,8 @@ def repair_vectors_in_place(
     ``failed``; any other error (sidecar gone, timeout) stops the run with the finished chunks
     committed, and a re-run continues from what is still missing.
     """
+    # M-2: the index holds what search may return; a program-only memory is never written into it.
+    repository = cast(RebuildSource, SearchableMemories(repository))
     if chunk < 1:
         raise ValueError("chunk must be at least 1")
     started = time.monotonic()
@@ -604,6 +609,8 @@ def rebuild_sqlite_vectors(
     """
     from severian.infrastructure.vector import LocalVectorIndex
 
+    # M-2: the index holds what search may return; a program-only memory is never written into it.
+    repository = cast(RebuildSource, SearchableMemories(repository))
     path = Path(vectors_path)
     nonce = _nonce()
     candidate = path.with_name(f"{path.name}.rebuild-{nonce}.db")
@@ -670,6 +677,9 @@ def rebuild_pg_vectors(
     candidate -> live. PG DDL is transactional, so the swap is atomic.
     """
     from severian.infrastructure.pgvector_index import PGVectorIndex
+
+    # M-2: the index holds what search may return; a program-only memory is never written into it.
+    repository = cast(RebuildSource, SearchableMemories(repository))
 
     nonce = _nonce()
     table_name = f"memory_vectors_rebuild_{nonce}"
