@@ -56,7 +56,7 @@ from severian.application.workerlane import (
     mark_finding,
 )
 from severian.domain.errors import ConflictError, NotFoundError
-from severian.domain.models import ASSISTANT, TOOL, Scope, TaskNote
+from severian.domain.models import ASSISTANT, PROGRAM, TOOL, Scope, TaskNote
 
 logger = logging.getLogger(__name__)
 
@@ -263,6 +263,9 @@ provider_bundles: list[Any] = []
 # holds this lock, so two providers closing at once cannot shift each other's position (an IndexError, or the wrong
 # bundle forgotten, when each deleted a position found before the other's delete).
 _provider_bundles_lock = threading.Lock()
+# Hermes's session source for a run a third-party integration started (`hermes chat --source tool`).
+_HERMES_SESSION_SOURCE = "HERMES_SESSION_SOURCE"
+_TOOL_SESSION_SOURCE = "tool"
 # M-5: recalls kept open for their reply at most (more than any real overlap of turns; a timed-out one ages out).
 _OPEN_DELIVERIES = 8
 
@@ -821,7 +824,12 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
             source.setdefault("message_count", len(messages))
         # M-1: who wrote this turn, by the rules fact extraction uses (a machine platform, the board's dispatch
         # line, Hermes's own notices in the user's seat): ``program``; any other turn: ``person``.
-        origin = turn_origin(content, source, conversation=True)
+        # A run Hermes started for a third-party tool (`hermes chat --source tool`, which sets
+        # HERMES_SESSION_SOURCE=tool for the process) holds that tool's prompts, not the person's words.
+        if os.environ.get(_HERMES_SESSION_SOURCE, "").strip() == _TOOL_SESSION_SOURCE:
+            origin = PROGRAM
+        else:
+            origin = turn_origin(content, source, conversation=True)
         self._service.ingest_observation(scope, content=content, source=source, origin=origin)
         self._record_use(user_content, assistant_content)
 

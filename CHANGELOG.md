@@ -5,6 +5,12 @@ variables; see the Configuration table in the [README](README.md).
 
 ## [Unreleased]
 
+### Fixed
+- **A session Hermes runs for a third-party tool is labelled a program's.** `hermes chat --source tool` (Hermes's own
+  convention for integrations) sets `HERMES_SESSION_SOURCE=tool` for the run; the provider now labels its turns
+  `program`, so a tool's prompts (a code-review harness's instructions, say) are no longer saved as the person's words
+  and stay out of search. On the live store 241 such turns had been labelled `person`.
+
 ## [0.6.9] - 2026-12-12
 
 ### Upgrade notes

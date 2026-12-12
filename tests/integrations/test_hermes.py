@@ -646,3 +646,24 @@ def test_m1_a_message_with_no_reply_yet_is_still_the_persons(service_and_provide
     provider.initialize(session_id="s1", **_scope_kwargs())
     provider.sync_turn("I moved to Leeds.", "")
     assert _origins(repo) == {"I moved to Leeds.": "person"}
+
+
+# -- 0.6.10: a session Hermes runs for a third-party tool (`hermes chat --source tool`) is a program's ----------------
+
+
+def test_a_tool_session_is_labelled_program(service_and_provider, monkeypatch):
+    """Hermes's own convention: `--source tool` marks a run started by a third-party integration (it sets
+    HERMES_SESSION_SOURCE=tool for the process). Its turns are that tool's prompts, not the person's words."""
+    _, provider, repo = service_and_provider
+    monkeypatch.setenv("HERMES_SESSION_SOURCE", "tool")
+    provider.initialize(session_id="s1", **_scope_kwargs())
+    provider.sync_turn("You are reviewing a pull request. Your lens is: Security.", "No findings.")
+    assert set(_origins(repo).values()) == {"program"}
+
+
+def test_other_session_sources_keep_the_turn_rules(service_and_provider, monkeypatch):
+    _, provider, repo = service_and_provider
+    monkeypatch.setenv("HERMES_SESSION_SOURCE", "cli")
+    provider.initialize(session_id="s1", **_scope_kwargs())
+    provider.sync_turn("I moved to Leeds.", "Noted.")
+    assert set(_origins(repo).values()) == {"person"}
