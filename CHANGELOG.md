@@ -6,6 +6,11 @@ variables; see the Configuration table in the [README](README.md).
 ## [Unreleased]
 
 ### Fixed
+- **The Qwen3-Embedding-0.6B space is labelled with the pooling the model uses (`lasttoken`), not `mean`.** Only
+  the label was wrong; the vectors are unchanged. The label is part of the store's embedding fingerprint, so a store
+  written before this release (stamped `mean`) is accepted as the same space, for this one model only, and its stamp
+  is never rewritten on open. New stores are stamped `lasttoken`. A store first created by this release does not
+  open in 0.6.8 or earlier (it refuses with the usual rebuild guidance) (R-13).
 - **Three tests now pass in CI's native lane and on any SQLite build** (no package change: the 0.6.8 wheel holds no
   tests). The vector-cache tests pin the Python backend they measure, the one-prefetch read count recognises the Rust
   backend's candidate read too, and the open-store audit test reads the store before counting `-wal`/`-shm` files.

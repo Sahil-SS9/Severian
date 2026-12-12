@@ -549,7 +549,7 @@ def sqlite_vectors_compatible(path: str | Path, embedding: Any) -> tuple[bool, s
     In place needs the packed-float32 format and the same embedding space (or an empty index).
     A missing file is compatible (the repair creates it).
     """
-    from severian.infrastructure.embedding_metadata import metadata_from_dict
+    from severian.infrastructure.embedding_metadata import metadata_from_dict, same_space
     from severian.infrastructure.embedding_registry import resolve_embedding_metadata
     from severian.infrastructure.vector import VECTOR_STORAGE_FORMAT
 
@@ -579,7 +579,7 @@ def sqlite_vectors_compatible(path: str | Path, embedding: Any) -> tuple[bool, s
     stored = meta.get("embedding_metadata")
     if stored is None:
         return False, "index has no recorded embedding space"
-    if metadata_from_dict(json.loads(stored)).fingerprint != resolve_embedding_metadata(embedding).fingerprint:
+    if not same_space(metadata_from_dict(json.loads(stored)), resolve_embedding_metadata(embedding)):
         return False, "index uses a different embedding space"
     return True, "same embedding space and format"
 

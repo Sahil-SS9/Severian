@@ -129,9 +129,29 @@ def metadata_from_dict(data: dict[str, Any]) -> EmbeddingMetadata:
     )
 
 
+# R-13: Qwen3-Embedding-0.6B pools on its last token, but stores written before 0.6.9 were stamped "mean". The
+# vectors are the same (only the name was wrong), so that one historical label is the same space, for this model only.
+_HISTORICAL_POOLING = {("Qwen/Qwen3-Embedding-0.6B", "lasttoken"): "mean"}
+
+
+def same_space(stored: EmbeddingMetadata, active: EmbeddingMetadata) -> bool:
+    """Whether vectors stamped ``stored`` may be read and written with ``active``.
+
+    Exact fingerprint match, or ``stored`` differs from ``active`` only by the one historical pooling label
+    listed above.
+    """
+    if stored.fingerprint == active.fingerprint:
+        return True
+    historical = _HISTORICAL_POOLING.get((active.model_id, active.pooling))
+    if historical is None or stored.pooling != historical:
+        return False
+    return EmbeddingMetadata(**{**asdict(stored), "pooling": active.pooling}).fingerprint == active.fingerprint
+
+
 __all__ = [
     "EmbeddingMetadata",
     "EmbeddingSpaceMismatchError",
     "FINGERPRINT_VERSION",
     "metadata_from_dict",
+    "same_space",
 ]

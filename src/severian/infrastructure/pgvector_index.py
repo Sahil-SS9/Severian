@@ -32,6 +32,7 @@ from severian.infrastructure.embedding_metadata import (
     EmbeddingMetadata,
     EmbeddingSpaceMismatchError,
     metadata_from_dict,
+    same_space,
 )
 from severian.infrastructure.embedding_registry import resolve_embedding_metadata
 from severian.infrastructure.postgresql import recall_deadline_hook
@@ -169,7 +170,7 @@ class PGVectorIndex:
                 )
                 return
             stored = metadata_from_dict(json.loads(row))
-            if stored.fingerprint != self._metadata.fingerprint:
+            if not same_space(stored, self._metadata):
                 if count == 0:
                     # Empty index: no data at risk — restamp with the
                     # active space (see LocalVectorIndex).

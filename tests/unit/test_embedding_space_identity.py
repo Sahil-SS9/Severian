@@ -218,10 +218,13 @@ def test_legacy_nonempty_index_without_meta_raises(tmp_path: Path) -> None:
 
 
 def _pg_available() -> bool:
+    """Whether the PostgreSQL that PG_DSN names is listening (not a hard-wired port: that always skipped elsewhere)."""
     import socket
+    from urllib.parse import urlsplit
 
+    target = urlsplit(PG_DSN)
     try:
-        with socket.create_connection(("127.0.0.1", 54329), timeout=1.0):
+        with socket.create_connection((target.hostname or "127.0.0.1", target.port or 5432), timeout=1.0):
             return True
     except OSError:
         return False
@@ -263,3 +266,156 @@ def test_metadata_json_in_pg(tmp_path: Path) -> None:
     payload = json.dumps(meta.to_dict(), sort_keys=True)
     restored = metadata_from_dict(json.loads(payload))
     assert restored.fingerprint == meta.fingerprint
+
+
+# --- R-13: the Qwen pooling label is last-token; stores stamped "mean" keep opening ---------------------------
+
+
+def _qwen(tmp_path: Path):
+    """The live embedding's identity without a sidecar: the client never connects until it encodes."""
+    from severian.infrastructure.remote_qwen_embedding import RemoteQwenEmbedding
+
+    embedding = RemoteQwenEmbedding(tmp_path / "no-such.sock")
+    embedding.encode = lambda text: [0.5] * embedding.dimension  # type: ignore[method-assign]
+    return embedding
+
+
+def _legacy(meta: EmbeddingMetadata, **changes: object) -> EmbeddingMetadata:
+    """The identity a 0.6.8 store carries: the same space, labelled ``mean`` (plus any other change asked for)."""
+    import dataclasses
+
+    return dataclasses.replace(meta, **{"pooling": "mean", **changes})  # type: ignore[arg-type]
+
+
+def _stamp(path: Path, meta: EmbeddingMetadata) -> None:
+    import sqlite3
+
+    conn = sqlite3.connect(path)
+    conn.execute("UPDATE vector_space_meta SET value = ? WHERE key = 'embedding_metadata'",
+                  (json.dumps(meta.to_dict(), sort_keys=True),))
+    conn.commit()
+    conn.close()
+
+
+def _stored_value(path: Path) -> str:
+    import sqlite3
+
+    conn = sqlite3.connect(path)
+    try:
+        return str(conn.execute("SELECT value FROM vector_space_meta WHERE key = 'embedding_metadata'").fetchone()[0])
+    finally:
+        conn.close()
+
+
+def test_r13_qwen_space_is_labelled_last_token(tmp_path: Path) -> None:
+    meta = resolve_embedding_metadata(_qwen(tmp_path))
+    assert meta.model_id == "Qwen/Qwen3-Embedding-0.6B"
+    assert meta.pooling == "lasttoken"
+
+
+def test_r13_store_stamped_mean_opens_and_its_stamp_is_not_rewritten(tmp_path: Path) -> None:
+    path = tmp_path / "vectors.db"
+    embedding = _qwen(tmp_path)
+    index = LocalVectorIndex(path, embedding)
+    index.upsert(_memory("m1", "alpha fact"))
+    index.close()
+    _stamp(path, _legacy(resolve_embedding_metadata(embedding)))
+    before = _stored_value(path)
+
+    LocalVectorIndex(path, _qwen(tmp_path)).close()  # opens: the vectors were always last-token vectors
+
+    assert _stored_value(path) == before  # a read stays a read
+
+
+def test_r13_new_store_is_stamped_last_token(tmp_path: Path) -> None:
+    path = tmp_path / "vectors.db"
+    LocalVectorIndex(path, _qwen(tmp_path)).close()
+    assert json.loads(_stored_value(path))["pooling"] == "lasttoken"
+
+
+@pytest.mark.parametrize("change", [
+    {"model_id": "other/embedding-model"},   # another model labelled mean is another space
+    {"revision": "0" * 40},                  # another revision of the same model
+    {"pooling": "cls"},                      # only the historical label is accepted
+    {"dimension": 512},
+])
+def test_r13_anything_else_still_refuses(tmp_path: Path, change: dict) -> None:
+    path = tmp_path / "vectors.db"
+    embedding = _qwen(tmp_path)
+    index = LocalVectorIndex(path, embedding)
+    index.upsert(_memory("m1", "alpha fact"))
+    index.close()
+    _stamp(path, _legacy(resolve_embedding_metadata(embedding), **change))
+
+    with pytest.raises(EmbeddingSpaceMismatchError):
+        LocalVectorIndex(path, _qwen(tmp_path))
+
+
+def test_r13_mean_is_not_an_alias_for_other_models(tmp_path: Path) -> None:
+    """A model whose label really is mean keeps exact matching: no alias in either direction."""
+    import dataclasses
+
+    path = tmp_path / "vectors.db"
+    index = LocalVectorIndex(path, _FakeNeuralEmbedding())
+    index.upsert(_memory("m1", "alpha fact"))
+    index.close()
+    meta = resolve_embedding_metadata(_FakeNeuralEmbedding())
+    _stamp(path, dataclasses.replace(meta, pooling="lasttoken"))
+    with pytest.raises(EmbeddingSpaceMismatchError):
+        LocalVectorIndex(path, _FakeNeuralEmbedding())
+
+
+def test_r13_in_place_repair_accepts_a_store_stamped_mean(tmp_path: Path) -> None:
+    from severian.infrastructure.rebuild import sqlite_vectors_compatible
+
+    path = tmp_path / "vectors.db"
+    embedding = _qwen(tmp_path)
+    index = LocalVectorIndex(path, embedding)
+    index.upsert(_memory("m1", "alpha fact"))
+    index.close()
+    _stamp(path, _legacy(resolve_embedding_metadata(embedding)))
+
+    assert sqlite_vectors_compatible(path, embedding) == (True, "same embedding space and format")
+    _stamp(path, _legacy(resolve_embedding_metadata(embedding), model_id="other/embedding-model"))
+    assert sqlite_vectors_compatible(path, embedding)[0] is False
+
+
+@pytest.mark.skipif(not _pg_available(), reason="PG scratch container not up")
+def test_r13_pg_store_stamped_mean_opens_and_its_stamp_is_not_rewritten(tmp_path: Path) -> None:
+    import uuid
+
+    from sqlalchemy import text
+
+    from severian.infrastructure.pgvector_index import PGVectorIndex
+
+    table = f"r13_{uuid.uuid4().hex[:12]}"
+    embedding = _qwen(tmp_path)
+    index = PGVectorIndex(PG_DSN, embedding, table_name=table)
+    index.initialize()
+    try:
+        index.upsert(_memory("pg-r13", "alpha fact"))
+        legacy = json.dumps(_legacy(resolve_embedding_metadata(embedding)).to_dict(), sort_keys=True)
+        with index.engine.begin() as connection:
+            connection.execute(text(f"UPDATE {table}_meta SET value = :v WHERE key = 'embedding_metadata'"),
+                               {"v": legacy})
+        reopened = PGVectorIndex(PG_DSN, _qwen(tmp_path), table_name=table)
+        reopened.initialize()  # opens
+        reopened.close()
+        with index.engine.begin() as connection:
+            stored = connection.execute(
+                text(f"SELECT value FROM {table}_meta WHERE key = 'embedding_metadata'")
+            ).scalar()
+        assert stored == legacy
+
+        other_meta = _legacy(resolve_embedding_metadata(embedding), model_id="other/model")
+        other = json.dumps(other_meta.to_dict(), sort_keys=True)
+        with index.engine.begin() as connection:
+            connection.execute(text(f"UPDATE {table}_meta SET value = :v WHERE key = 'embedding_metadata'"),
+                               {"v": other})
+        with pytest.raises(EmbeddingSpaceMismatchError):
+            PGVectorIndex(PG_DSN, _qwen(tmp_path), table_name=table).initialize()
+    finally:
+        with index.engine.begin() as connection:
+            connection.execute(text(f"DROP TABLE IF EXISTS {table}"))
+            connection.execute(text(f"DROP TABLE IF EXISTS {table}_meta"))
+        index.close()
