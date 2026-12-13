@@ -31,6 +31,7 @@ import re
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from itertools import islice
 from typing import Any
 from uuid import uuid4
 
@@ -567,9 +568,10 @@ def _candidate_batches(
     for _digest, indices in sorted(digest_groups.items()):
         rep = indices[0]
         reps.append(rep)
-        group_pairs = [(a, b) for pos, a in enumerate(indices) for b in indices[pos + 1 :]]
-        for start in range(0, len(group_pairs), batch_size):
-            yield group_pairs[start : start + batch_size]
+        # Audit F16: the copies' pairs are produced batch by batch, never all n*(n-1)/2 at once (same order).
+        group_pairs = ((a, b) for pos, a in enumerate(indices) for b in indices[pos + 1 :])
+        while batch := list(islice(group_pairs, batch_size)):
+            yield batch
 
     # Pass B: LSH over representatives only, stopword-filtered signature
     # (the pre-5.2 signature, whose recall is proven: 0 missing pairs on

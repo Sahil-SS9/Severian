@@ -165,3 +165,20 @@ def test_a_duplicate_exactly_on_the_threshold_is_grouped_as_without_pruning(
     monkeypatch.setattr(dreaming, "_lsh_candidates", raised)
     assert dreaming.ConsolidationService._find_duplicate_groups(service, memories) == []  # the test bites
 
+
+def test_exact_copies_are_paired_without_building_every_pair_first() -> None:
+    """Audit F16: a group of identical memories yields its pairs batch by batch; the first batch arrives without the
+    n*(n-1)/2 pairs being built (800 copies: 319,600 pairs, ~20 MB, before this)."""
+    import tracemalloc
+
+    copies = [Memory(id=f"c{i:04d}", scope=SCOPE, kind="fact", content="the same words every time",
+                     source_observation_ids=[f"o{i}"], model_id="m", prompt_version="v", confidence=0.5,
+                     created_at=BASE + timedelta(minutes=i)) for i in range(800)]
+    tracemalloc.start()
+    stream = dreaming._candidate_batches(copies, batch_size=1)
+    first = next(stream)
+    _size, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert first == [(0, 1)]
+    assert peak < 2_000_000, peak
+    assert sum(len(batch) for batch in stream) + 1 == 800 * 799 // 2
