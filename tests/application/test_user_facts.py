@@ -1352,6 +1352,19 @@ def _facts_for(text: str) -> list[str]:
 # -- 2. same transaction ------------------------------------------------------------------------
 
 
+def test_revising_a_programs_turn_queues_no_fact_job(tmp_path, monkeypatch):
+    """Audit N16: revising a turn saved as a program's queues no fact job either (the revision keeps its origin)."""
+    bundle = make_bundle(tmp_path, monkeypatch, on=True)
+    source = {"session_id": "tool1", "turn": 1, "platform": "cli", "timestamp": "2023-05-20T10:00:00+00:00"}
+    saved = bundle.service.ingest_observation(SCOPE, content=f"{LABEL} user: I moved to York\nassistant: ok",
+                                              source=source, origin="program")
+    assert fact_jobs(bundle) == []
+    turn = bundle.repository.list_observations(SCOPE)[0]
+    revised = bundle.service.revise_observation(SCOPE, turn.id, f"{LABEL} user: I moved to Leeds\nassistant: ok")
+    assert revised.origin == "program" and fact_jobs(bundle) == [], (saved, revised.origin, fact_jobs(bundle))
+    bundle.close()
+
+
 def test_a_programs_turn_is_never_queued_for_facts_nor_sent_to_the_model(tmp_path, monkeypatch):
     """Audit F17: a turn saved as a program's (a tool's session, say) holds that program's prompts, not the user's
     words: no fact job is queued with it, and a job queued before it was labelled never sends it to the model."""

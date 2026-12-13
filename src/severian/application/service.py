@@ -323,8 +323,9 @@ class MemoryService:
         fact replaces the old one on the next drain instead of vanishing.
         """
         affected = [memory.id for memory in self._repository.list_memories_for_observations(scope, [observation_id])]
+        origin = self._repository.get_observation(scope, observation_id).origin  # audit N16: a program's turn
         revision = self._repository.revise_observation(
-            scope, observation_id, content, derive=True, also_queue=self._fact_jobs()
+            scope, observation_id, content, derive=True, also_queue=self._fact_jobs(origin)
         )
         superseded = self._repository.supersede_memories_for_source(scope, observation_id)
         self._repository.retract_relations_for_source(scope, observation_id)
