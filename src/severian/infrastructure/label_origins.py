@@ -38,6 +38,9 @@ BATCH_ROWS = 1000
 #: Labels a later run may refine: none yet, or one an earlier release could not judge.
 _REFINABLE = ("", UNKNOWN_ORIGIN)
 
+#: Memory labels a correction may move to ``program`` when the memory's sources make it a program's.
+_CORRECTABLE_MEMORY = (PERSON,)
+
 _SCOPES = sa_text(
     "SELECT DISTINCT tenant_id, profile_id, collection_id, agent_id, session_id FROM records "
     "WHERE record_type IN ('observation', 'memory') ORDER BY 1, 2, 3, 4, 5"
@@ -107,9 +110,12 @@ def plan_scope(
             judged = legacy_memory_origin(memory, [origin_of(i) for i in memory.source_observation_ids])
             if judged != origin:
                 plan.label_memories[memory.id] = origin = judged
-        elif origin == PERSON and any(i in plan.correct_observations for i in memory.source_observation_ids):
+        elif origin in _CORRECTABLE_MEMORY:
+            # Audits F01/F02: judged from its sources' labels as they are NOW (corrected by this run or an earlier,
+            # interrupted one), so a correction always completes; an assistant's line in a program's run goes too.
+            # Only ever towards ``program``: nothing here moves a row back into search.
             judged = legacy_memory_origin(memory, [origin_of(i) for i in memory.source_observation_ids])
-            if judged != origin:
+            if judged == PROGRAM:
                 plan.correct_memories[memory.id] = origin = judged
         plan.after[normalize_origin(origin)] += 1
     return plan
@@ -185,7 +191,7 @@ def _walk(repository: Any, *, apply: bool, program_sessions: frozenset[tuple[str
             labelled["memories"] += changed["memories"]
         for batch_observations, batch_memories in _batches(plan.correct_observations, plan.correct_memories):
             changed = repository.label_origins(scope, observations=batch_observations, memories=batch_memories,
-                                               replace=(PERSON,), action="origin.correct")
+                                               replace=_CORRECTABLE_MEMORY, action="origin.correct")
             corrected["observations"] += changed["observations"]
             corrected["memories"] += changed["memories"]
     result: dict[str, Any] = {

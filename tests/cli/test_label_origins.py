@@ -213,12 +213,14 @@ def test_program_sessions_correct_a_tools_turns(tmp_path: Path) -> None:
     assert again["corrected"] == {"observations": 0, "memories": 0}
 
 
-def _person_turn(repo: SQLiteRepository, scope: Scope, session: str, *, platform: str = "discord") -> tuple[str, str]:
+def _person_turn(
+    repo: SQLiteRepository, scope: Scope, session: str, *, platform: str = "discord", said: str = "I live in Leeds."
+) -> tuple[str, str]:
     """A ``person`` turn (as 0.6.9 labels it) and the fact drawn from it; returns (observation id, memory id)."""
     stored, _job = repo.add_observation_and_enqueue(Observation(
-        scope=scope, content="user: I live in Leeds.\nassistant: Noted.", origin="person",
+        scope=scope, content=f"user: {said}\nassistant: Noted.", origin="person",
         source={**HERMES, "platform": platform, "session_id": session}))
-    memory = Memory(scope=scope, kind="fact", content="I live in Leeds.", source_observation_ids=[stored.id],
+    memory = Memory(scope=scope, kind="fact", content=said, source_observation_ids=[stored.id],
                     model_id="m", prompt_version="v", confidence=1.0, origin="person")
     repo.add_memory(memory)
     return stored.id, memory.id
@@ -271,6 +273,31 @@ def test_program_sessions_are_scoped_to_their_profile(tmp_path: Path) -> None:
         assert repo.get_observation(other, namesake).origin == "person"
     finally:
         repo.close()
+
+
+def test_an_interrupted_correction_finishes_on_the_next_run(tmp_path: Path) -> None:
+    """Audit F01: a run stopped after the observation batch left the turn ``program`` and its fact ``person``; the
+    next run must still correct the fact, from the turn's label as it is now."""
+    from severian.infrastructure.label_origins import plan_scope
+
+    repo = _bare_store(tmp_path / "store")
+    observation, memory = _person_turn(repo, SCOPE, TOOL_SESSION)
+    plan = plan_scope(repo, SCOPE, frozenset({("default", TOOL_SESSION)}))
+    assert plan.correct_observations == {observation: "program"} and plan.correct_memories == {memory: "program"}
+    repo.label_origins(SCOPE, observations=plan.correct_observations, memories={}, replace=("person",),
+                       action="origin.correct")  # the run stops here
+    repo.close()
+    sessions = tmp_path / "tool-sessions.txt"
+    sessions.write_text(f"default\t{TOOL_SESSION}\n")
+    code, body = _run("--storage", str(tmp_path / "store"), "--program-sessions", str(sessions), "--apply")
+    assert code == 0 and body["corrected"] == {"observations": 0, "memories": 1}, body
+    repo = SQLiteRepository(tmp_path / "store" / "severian.db")
+    try:
+        assert repo.get_memory(SCOPE, memory).origin == "program"
+    finally:
+        repo.close()
+    code, again = _run("--storage", str(tmp_path / "store"), "--program-sessions", str(sessions), "--apply")
+    assert again["corrected"] == {"observations": 0, "memories": 0}
 
 
 @pytest.mark.parametrize(
