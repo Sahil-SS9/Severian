@@ -1465,7 +1465,7 @@ def label_origins(
     ),
     program_sessions: Path | None = typer.Option(
         None, "--program-sessions",
-        help="A file of 'profile<TAB>session id' lines: sessions a program ran (e.g. Hermes sessions with "
+        help="A file of 'tenant<TAB>profile<TAB>session id' lines: sessions a program ran (e.g. Hermes sessions with "
         "source=tool); any other line refuses the file.",
     ),
     revert: str | None = typer.Option(
@@ -1480,9 +1480,9 @@ def label_origins(
     prints what each active observation and memory would be labelled; --apply writes the labels in short transactions
     of at most 1,000 rows, each with its own audit row, so the store is never locked for long. A labelled row is never
     relabelled, except: a row still unknown is judged again by the current rules (imported history from the old
-    memory system included), and with --program-sessions a person row from one of those sessions, in the profile
-    named beside it, is corrected to program (audited as origin.correct). A second or interrupted run is safe to
-    repeat. Every audit row lists the rows it changed, their labels before and after, and why; with --revert
+    memory system included), and with --program-sessions a person row from one of those sessions, in the tenant and
+    profile named beside it, is corrected to program (audited as origin.correct). A second or interrupted run is safe
+    to repeat. Every audit row lists the rows it changed, their labels before and after, and why; with --revert
     AUDIT_ID the run puts back exactly what one such row changed (audited as origin.revert; rows put back into
     search need their index rows again: severian audit --repair). Prints one JSON object (counts and audit ids).
     Exit code 2 on a refusal.

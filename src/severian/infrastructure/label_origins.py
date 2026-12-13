@@ -62,20 +62,21 @@ class ScopePlan:
 
 
 def plan_scope(
-    repository: Any, scope: Scope, program_sessions: frozenset[tuple[str, str]] = frozenset()
+    repository: Any, scope: Scope, program_sessions: frozenset[tuple[str, str, str]] = frozenset()
 ) -> ScopePlan:
     """What one scope's active rows would be labelled or corrected to, and every active memory's origin after.
 
     A row unlabelled or ``unknown`` is judged by the rules in ``severian.application.origins`` (a later release can
     judge what an earlier one could not). A ``person`` row is corrected to ``program`` only on evidence: its turn
-    came from a session named in ``program_sessions`` for this scope's profile (sessions Hermes ran for a third-party
-    tool). The general rules never relabel a ``person`` row on their own (audit F03). A memory follows the rows it was
-    derived from; one whose source observation is no longer active reads that observation's own label, or judges it
-    by the same rules, so a memory is never labelled from a guess about a row that was not looked at.
+    came from a session named in ``program_sessions`` for this scope's tenant and profile (sessions Hermes ran for a
+    third-party tool). The general rules never relabel a ``person`` row on their own (audit F03). A memory follows
+    the rows it was derived from; one whose source observation is no longer active reads that observation's own label,
+    or judges it by the same rules, so a memory is never labelled from a guess about a row that was not looked at.
     """
 
     def tool_session(observation: Any) -> bool:
-        return (scope.profile_id, str((observation.source or {}).get("session_id") or "")) in program_sessions
+        session = str((observation.source or {}).get("session_id") or "")
+        return (scope.tenant_id, scope.profile_id, session) in program_sessions
 
     def judge(observation: Any) -> str:
         origin = legacy_observation_origin(observation)
@@ -126,15 +127,16 @@ def plan_scope(
     return plan
 
 
-#: One line of a program-sessions file: a profile id, a TAB, a session id, each of plain id characters only (audit F03:
-#: a stray newline or space inside an id must never make some other session look like a tool's).
-_SESSION_LINE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@-]{0,199}\t[A-Za-z0-9][A-Za-z0-9_.:@-]{0,199}")
+#: One line of a program-sessions file: tenant, profile and session ids, TAB-separated, each of plain id characters only
+#: (audits F03/N01: a stray newline or space inside an id must never make some other session look like a tool's, and a
+#: session id is evidence only inside the tenant and profile it was recorded in).
+_ID = r"[A-Za-z0-9][A-Za-z0-9_.:@-]{0,199}"
+_SESSION_LINE = re.compile(rf"{_ID}\t{_ID}\t{_ID}")
 
 
-def read_program_sessions(path: Path) -> frozenset[tuple[str, str]]:
-    """(profile id, session id) pairs, one ``profile<TAB>session`` a line; blank lines and ``#`` comments ignored.
-
-    Any other line refuses the whole file: a session id is only evidence for the profile it was recorded in."""
+def read_program_sessions(path: Path) -> frozenset[tuple[str, str, str]]:
+    """(tenant, profile, session) ids, one ``tenant<TAB>profile<TAB>session`` a line; blank lines and ``#`` comments
+    ignored. Any other line refuses the whole file: a session id is only evidence where it was recorded."""
     try:
         raw = path.read_bytes()
     except OSError as error:
@@ -143,15 +145,17 @@ def read_program_sessions(path: Path) -> frozenset[tuple[str, str]]:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as error:
         raise NoStore(f"refusing: the program sessions file {path} is not UTF-8") from error
-    pairs: set[tuple[str, str]] = set()
+    triples: set[tuple[str, str, str]] = set()
     for number, line in enumerate(text.split("\n"), 1):
         if not line.strip() or line.startswith("#"):
             continue
         if _SESSION_LINE.fullmatch(line) is None:
-            raise NoStore(f"refusing: line {number} of {path} is not 'profile<TAB>session' of plain id characters")
-        profile, session = line.split("\t")
-        pairs.add((profile, session))
-    return frozenset(pairs)
+            raise NoStore(
+                f"refusing: line {number} of {path} is not 'tenant<TAB>profile<TAB>session' of plain id characters"
+            )
+        tenant, profile, session = line.split("\t")
+        triples.add((tenant, profile, session))
+    return frozenset(triples)
 
 
 def _scopes(repository: Any) -> list[Scope]:
@@ -177,7 +181,7 @@ def _origin_audit_ids(repository: Any, scope: Scope) -> set[str]:
     return {a.id for a in repository.list_audit(scope) if a.action.startswith("origin.")}
 
 
-def _walk(repository: Any, *, apply: bool, program_sessions: frozenset[tuple[str, str]]) -> dict[str, Any]:
+def _walk(repository: Any, *, apply: bool, program_sessions: frozenset[tuple[str, str, str]]) -> dict[str, Any]:
     audits: set[str] = set()
     to_label: Counter[str] = Counter()
     to_correct: Counter[str] = Counter()
@@ -275,7 +279,7 @@ def run(
     *,
     mode: str,
     scratch: Path | None = None,
-    program_sessions: frozenset[tuple[str, str]] = frozenset(),
+    program_sessions: frozenset[tuple[str, str, str]] = frozenset(),
     revert: str | None = None,
 ) -> dict[str, Any]:
     """One run. ``mode`` is ``dry-run`` or ``apply``; the result is plain data (counts and ids, no text). With

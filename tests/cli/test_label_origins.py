@@ -197,7 +197,7 @@ def test_apply_refines_unknown_imported_rows(tmp_path: Path) -> None:
 def test_program_sessions_correct_a_tools_turns(tmp_path: Path) -> None:
     ids = _labelled_store(tmp_path / "store")
     sessions = tmp_path / "tool-sessions.txt"
-    sessions.write_text(f"# Hermes sessions with source=tool: profile, session id\ndefault\t{TOOL_SESSION}\n\n")
+    sessions.write_text(f"# source=tool sessions: tenant, profile, session\nkensei\tdefault\t{TOOL_SESSION}\n\n")
     (tmp_path / "scratch").mkdir()
     before = _digest(tmp_path / "store")
     code, dry = _run("--storage", str(tmp_path / "store"), "--program-sessions", str(sessions),
@@ -244,13 +244,34 @@ def test_a_person_row_is_corrected_only_on_tool_session_evidence(
     observation, memory = _person_turn(repo, SCOPE, "20261201_080000_hu", platform="api_server")
     repo.close()
     unrelated = tmp_path / "tool-sessions.txt"
-    unrelated.write_text(f"default\t{TOOL_SESSION}\n")
+    unrelated.write_text(f"kensei\tdefault\t{TOOL_SESSION}\n")
     for extra in ((), ("--program-sessions", str(unrelated))):
         code, body = _run("--storage", str(tmp_path / "store"), "--apply", *extra)
         assert code == 0 and body["corrected"] == {"observations": 0, "memories": 0}, body
     repo = SQLiteRepository(tmp_path / "store" / "severian.db")
     try:
         assert (repo.get_observation(SCOPE, observation).origin, repo.get_memory(SCOPE, memory).origin) == (
+            "person", "person")
+    finally:
+        repo.close()
+
+
+def test_program_sessions_are_scoped_to_their_tenant_too(tmp_path: Path) -> None:
+    """Audit N01: the same profile and session id in another tenant is a different session."""
+    other = SCOPE.model_copy(update={"tenant_id": "guest", "collection_id": "guest-profile"})
+    repo = _bare_store(tmp_path / "store")
+    repo.create_collection(Collection(id="guest-profile", tenant_id="guest", name="guest-profile"))
+    tool_turn, _ = _person_turn(repo, SCOPE, TOOL_SESSION)
+    namesake, namesake_fact = _person_turn(repo, other, TOOL_SESSION)
+    repo.close()
+    sessions = tmp_path / "tool-sessions.txt"
+    sessions.write_text(f"kensei\tdefault\t{TOOL_SESSION}\n")
+    code, body = _run("--storage", str(tmp_path / "store"), "--program-sessions", str(sessions), "--apply")
+    assert code == 0 and body["corrected"] == {"observations": 1, "memories": 1}, body
+    repo = SQLiteRepository(tmp_path / "store" / "severian.db")
+    try:
+        assert repo.get_observation(SCOPE, tool_turn).origin == "program"
+        assert (repo.get_observation(other, namesake).origin, repo.get_memory(other, namesake_fact).origin) == (
             "person", "person")
     finally:
         repo.close()
@@ -264,7 +285,7 @@ def test_program_sessions_are_scoped_to_their_profile(tmp_path: Path) -> None:
     namesake, _ = _person_turn(repo, other, TOOL_SESSION)
     repo.close()
     sessions = tmp_path / "tool-sessions.txt"
-    sessions.write_text(f"default\t{TOOL_SESSION}\n")
+    sessions.write_text(f"kensei\tdefault\t{TOOL_SESSION}\n")
     code, body = _run("--storage", str(tmp_path / "store"), "--program-sessions", str(sessions), "--apply")
     assert code == 0 and body["corrected"] == {"observations": 1, "memories": 1}
     repo = SQLiteRepository(tmp_path / "store" / "severian.db")
@@ -282,13 +303,13 @@ def test_an_interrupted_correction_finishes_on_the_next_run(tmp_path: Path) -> N
 
     repo = _bare_store(tmp_path / "store")
     observation, memory = _person_turn(repo, SCOPE, TOOL_SESSION)
-    plan = plan_scope(repo, SCOPE, frozenset({("default", TOOL_SESSION)}))
+    plan = plan_scope(repo, SCOPE, frozenset({("kensei", "default", TOOL_SESSION)}))
     assert plan.correct_observations == {observation: "program"} and plan.correct_memories == {memory: "program"}
     repo.label_origins(SCOPE, observations=plan.correct_observations, memories={}, replace=("person",),
                        action="origin.correct")  # the run stops here
     repo.close()
     sessions = tmp_path / "tool-sessions.txt"
-    sessions.write_text(f"default\t{TOOL_SESSION}\n")
+    sessions.write_text(f"kensei\tdefault\t{TOOL_SESSION}\n")
     code, body = _run("--storage", str(tmp_path / "store"), "--program-sessions", str(sessions), "--apply")
     assert code == 0 and body["corrected"] == {"observations": 0, "memories": 1}, body
     repo = SQLiteRepository(tmp_path / "store" / "severian.db")
@@ -316,7 +337,7 @@ def test_the_assistants_lines_in_a_tools_session_become_a_programs(tmp_path: Pat
         units[name] = unit.id
     repo.close()
     sessions = tmp_path / "tool-sessions.txt"
-    sessions.write_text(f"default\t{TOOL_SESSION}\n")
+    sessions.write_text(f"kensei\tdefault\t{TOOL_SESSION}\n")
     code, body = _run("--storage", str(tmp_path / "store"), "--program-sessions", str(sessions), "--apply")
     assert code == 0 and body["corrected"] == {"observations": 1, "memories": 2}, body
     repo = SQLiteRepository(tmp_path / "store" / "severian.db")
@@ -332,7 +353,7 @@ def test_a_correction_can_be_reverted_from_its_audit_row(tmp_path: Path) -> None
     the rows it changed: a dry run first, then ``--apply``; a second revert changes nothing; an unknown id refuses."""
     ids = _labelled_store(tmp_path / "store")
     sessions = tmp_path / "tool-sessions.txt"
-    sessions.write_text(f"default\t{TOOL_SESSION}\n")
+    sessions.write_text(f"kensei\tdefault\t{TOOL_SESSION}\n")
     code, body = _run("--storage", str(tmp_path / "store"), "--program-sessions", str(sessions), "--apply")
     assert code == 0 and body["corrected"] == {"observations": 1, "memories": 1}
     repo = SQLiteRepository(tmp_path / "store" / "severian.db")
@@ -362,16 +383,17 @@ def test_a_correction_can_be_reverted_from_its_audit_row(tmp_path: Path) -> None
 @pytest.mark.parametrize(
     "body",
     [
-        f"{TOOL_SESSION}\n",  # no profile
-        f"default\t{TOOL_SESSION}\textra\n",  # a third field
-        "default\ttool\rnormal\n",  # a control character inside an id
-        "default\tsession with spaces\n",
-        "de fault\tabc\n",
+        f"{TOOL_SESSION}\n",  # no tenant, no profile
+        f"default\t{TOOL_SESSION}\n",  # no tenant
+        f"kensei\tdefault\t{TOOL_SESSION}\textra\n",  # a fourth field
+        "kensei\tdefault\ttool\rnormal\n",  # a control character inside an id
+        "kensei\tdefault\tsession with spaces\n",
+        "kensei\tde fault\tabc\n",
     ],
 )
 def test_a_malformed_program_sessions_file_is_refused(tmp_path: Path, body: str) -> None:
-    """Audit F03: a line that is not exactly ``profile<TAB>session`` of plain id characters refuses the whole file,
-    so a newline or stray character inside an id can never name some other session."""
+    """Audits F03/N01: a line that is not exactly ``tenant<TAB>profile<TAB>session`` of plain id characters refuses
+    the whole file, so a newline or stray character inside an id can never name some other session."""
     _labelled_store(tmp_path / "store")
     before = _digest(tmp_path / "store")
     sessions = tmp_path / "tool-sessions.txt"
