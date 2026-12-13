@@ -1473,6 +1473,15 @@ def label_origins(
         help="An origin.label or origin.correct audit row id: put back exactly the rows it changed (dry run unless "
         "--apply). Rows changed again since are left.",
     ),
+    record: Path | None = typer.Option(
+        None, "--record",
+        help="With --apply: append each transaction's audit row id to this file, flushed, before it runs.",
+    ),
+    revert_record: Path | None = typer.Option(
+        None, "--revert-record",
+        help="Revert the corrections a --record file names (labels stay; ids never committed are counted as absent). "
+        "Dry run unless --apply.",
+    ),
 ) -> None:
     """Label who wrote the rows saved before origin labels existed (M-1). A dry run unless --apply is given.
 
@@ -1484,7 +1493,9 @@ def label_origins(
     profile named beside it, is corrected to program (audited as origin.correct). A second or interrupted run is safe
     to repeat. Every audit row lists the rows it changed, their labels before and after, and why; with --revert
     AUDIT_ID the run puts back exactly what one such row changed (audited as origin.revert; rows put back into
-    search need their index rows again: severian audit --repair). Prints one JSON object (counts and audit ids).
+    search need their index rows again: severian audit --repair). With --record FILE each transaction's audit id
+    is written to FILE before it runs, and --revert-record FILE reverts the corrections FILE names, so an interrupted
+    run can still be undone. Prints one JSON object (counts and audit ids).
     Exit code 2 on a refusal.
     """
     # Imported here: they load the PostgreSQL dialect, which no other command needs.
@@ -1495,7 +1506,7 @@ def label_origins(
         kind, target = named_store(storage, dsn)
         sessions = read_program_sessions(program_sessions) if program_sessions is not None else frozenset()
         result = run(kind, target, mode="apply" if apply else "dry-run", scratch=scratch, program_sessions=sessions,
-                     revert=revert)
+                     revert=revert, record=record, revert_record=revert_record)
     except NoStore as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(code=2) from error

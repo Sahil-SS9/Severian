@@ -11,8 +11,10 @@ nothing it already did.
 
 from __future__ import annotations
 
+import os
 import re
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -179,20 +181,34 @@ def _batches(
     return out
 
 
-def _apply(repository: Any, scope: Scope, audits: list[str], **kwargs: Any) -> dict[str, int]:
+def _apply(
+    repository: Any, scope: Scope, audits: list[str], record: Callable[[str], None] | None, **kwargs: Any
+) -> dict[str, int]:
     """One audited transaction under an id this run chose (audit N04): only an id whose transaction changed something
-    (and so wrote its audit row) is this run's, never one inferred from what appeared in the store meanwhile."""
+    (and so wrote its audit row) is this run's, never one inferred from what appeared in the store meanwhile. With a
+    record, the id is written there (and flushed to disk) BEFORE the transaction, so a run killed right after a commit
+    still names it (audit N05)."""
     audit_id = str(uuid4())
+    if record is not None:
+        record(audit_id)
     changed: dict[str, int] = repository.label_origins(scope, audit_id=audit_id, **kwargs)
     if changed["observations"] or changed["memories"]:
         audits.append(audit_id)
     return changed
 
 
-def _walk(repository: Any, *, apply: bool, program_sessions: frozenset[tuple[str, str, str]]) -> dict[str, Any]:
+def _walk(
+    repository: Any,
+    *,
+    apply: bool,
+    program_sessions: frozenset[tuple[str, str, str]],
+    record: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
     audits: list[str] = []
     to_label: Counter[str] = Counter()
     to_correct: Counter[str] = Counter()
+    memories_to_label: Counter[str] = Counter()
+    memories_to_correct: Counter[str] = Counter()
     memories: Counter[str] = Counter()
     by_profile: dict[str, Counter[str]] = {}
     labelled = {"observations": 0, "memories": 0}
@@ -201,6 +217,8 @@ def _walk(repository: Any, *, apply: bool, program_sessions: frozenset[tuple[str
         plan = plan_scope(repository, scope, program_sessions)
         to_label.update(plan.label_observations.values())
         to_correct.update(plan.correct_observations.values())
+        memories_to_label.update(plan.label_memories.values())
+        memories_to_correct.update(plan.correct_memories.values())
         memories.update(plan.after)
         by_profile.setdefault(scope.profile_id, Counter()).update(plan.after)
         if not apply or not (plan.label_observations or plan.label_memories or plan.correct_observations
@@ -208,20 +226,22 @@ def _walk(repository: Any, *, apply: bool, program_sessions: frozenset[tuple[str
             continue
         # Labels first, then corrections: each kind in its own short, audited transactions.
         for batch_observations, batch_memories in _batches(plan.label_observations, plan.label_memories):
-            changed = _apply(repository, scope, audits, observations=batch_observations, memories=batch_memories,
-                             replace=_REFINABLE,
-                                               reasons=dict.fromkeys([*batch_observations, *batch_memories],
-                                                                     "the origin rules"))
+            changed = _apply(repository, scope, audits, record, observations=batch_observations,
+                             memories=batch_memories, replace=_REFINABLE,
+                             reasons=dict.fromkeys([*batch_observations, *batch_memories], "the origin rules"))
             labelled["observations"] += changed["observations"]
             labelled["memories"] += changed["memories"]
         for batch_observations, batch_memories in _batches(plan.correct_observations, plan.correct_memories):
-            changed = _apply(repository, scope, audits, observations=batch_observations, memories=batch_memories,
-                             replace=_CORRECTABLE_MEMORY, action="origin.correct", reasons=plan.reasons)
+            changed = _apply(repository, scope, audits, record, observations=batch_observations,
+                             memories=batch_memories, replace=_CORRECTABLE_MEMORY, action="origin.correct",
+                             reasons=plan.reasons)
             corrected["observations"] += changed["observations"]
             corrected["memories"] += changed["memories"]
     result: dict[str, Any] = {
         "observations_to_label": dict(sorted(to_label.items())),
         "observations_to_correct": dict(sorted(to_correct.items())),
+        "memories_to_label": dict(sorted(memories_to_label.items())),
+        "memories_to_correct": dict(sorted(memories_to_correct.items())),
         "program_sessions": len(program_sessions),
         "active_memories_by_origin": dict(sorted(memories.items())),
         "active_memories": sum(memories.values()),
@@ -235,18 +255,25 @@ def _walk(repository: Any, *, apply: bool, program_sessions: frozenset[tuple[str
 
 
 
-def _revert(repository: Any, audit_id: str, *, apply: bool) -> dict[str, Any]:
+def _origin_audits(repository: Any) -> dict[str, tuple[Scope, Any]]:
+    """Every ``origin.*`` audit row in the store, by id, with its scope (read once per run)."""
+    return {audit.id: (scope, audit) for scope in _scopes(repository) for audit in repository.list_audit(scope)
+            if audit.action.startswith("origin.")}
+
+
+def _revert(
+    repository: Any, audit_id: str, *, apply: bool, index: dict[str, tuple[Scope, Any]] | None = None
+) -> dict[str, Any]:
     """Put back what one ``origin.label`` or ``origin.correct`` audit row recorded (audit F04).
 
     A row is put back only while its last origin change is still that audit (audit N03: not merely the same label, so
     a later correction is never undone by an older audit); a row changed since is left and counted as skipped.
     Audited as ``origin.revert``. A row put back into search needs its index rows again: ``severian audit --repair``
     writes them."""
-    found = [(scope, audit) for scope in _scopes(repository) for audit in repository.list_audit(scope)
-             if audit.id == audit_id]
-    if len(found) != 1:
+    found = (index if index is not None else _origin_audits(repository)).get(audit_id)
+    if found is None:
         raise NoStore(f"refusing: no audit row {audit_id!r} in this store")
-    scope, audit = found[0]
+    scope, audit = found
     changes = audit.metadata.get("changes")
     if audit.action not in ("origin.label", "origin.correct") or not isinstance(changes, list):
         raise NoStore(f"refusing: audit row {audit_id} is {audit.action}, not a label or correction listing its rows")
@@ -280,6 +307,53 @@ def _revert(repository: Any, audit_id: str, *, apply: bool) -> dict[str, Any]:
     return result
 
 
+_AUDIT_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def read_record(path: Path) -> list[str]:
+    """The audit ids a ``--record`` file names, in order; blank lines and ``#`` comments ignored. Any other line
+    refuses the file."""
+    try:
+        lines = path.read_text().splitlines()
+    except (OSError, UnicodeDecodeError) as error:
+        raise NoStore(f"refusing: cannot read the record {path} ({error})") from error
+    ids: list[str] = []
+    for number, line in enumerate(lines, 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        if _AUDIT_ID.fullmatch(line) is None:
+            raise NoStore(f"refusing: line {number} of {path} is not an audit row id")
+        if line not in ids:
+            ids.append(line)
+    return ids
+
+
+def _revert_record(repository: Any, ids: list[str], *, apply: bool) -> dict[str, Any]:
+    """Revert every correction a ``--record`` file names (audit N05). Labels (rows never judged before) stay; an id
+    whose transaction never committed (named before it ran, then killed) is counted as absent, not an error."""
+    index = _origin_audits(repository)
+    totals = {"observations": 0, "memories": 0}
+    absent = labels_kept = skipped = 0
+    for audit_id in ids:
+        if audit_id not in index:
+            absent += 1
+            continue
+        if index[audit_id][1].action != "origin.correct":
+            labels_kept += 1
+            continue
+        one = _revert(repository, audit_id, apply=apply, index=index)
+        counts = one["reverted"] if apply else one["to_revert"]
+        totals["observations"] += counts["observations"]
+        totals["memories"] += counts["memories"]
+        skipped += one.get("skipped", 0)
+    result: dict[str, Any] = {"record_ids": len(ids), "absent": absent, "labels_kept": labels_kept}
+    if apply:
+        result.update(reverted=totals, skipped=skipped)
+    else:
+        result["to_revert"] = totals
+    return result
+
+
 def run(
     kind: str,
     target: str,
@@ -288,17 +362,34 @@ def run(
     scratch: Path | None = None,
     program_sessions: frozenset[tuple[str, str, str]] = frozenset(),
     revert: str | None = None,
+    record: Path | None = None,
+    revert_record: Path | None = None,
 ) -> dict[str, Any]:
     """One run. ``mode`` is ``dry-run`` or ``apply``; the result is plain data (counts and ids, no text). With
-    ``revert`` (an audit row id) the run puts back what that row recorded instead of labelling."""
+    ``revert`` (an audit row id) the run puts back what that row recorded instead of labelling; with
+    ``revert_record`` it reverts the corrections a record file names. ``record`` (apply only) is the file each
+    transaction's audit id is appended to, flushed, before that transaction runs."""
     sessions = program_sessions
-    if revert is not None and sessions:
-        raise NoStore("refusing: --revert takes no --program-sessions")
+    undo = [name for name, value in (("--revert", revert), ("--revert-record", revert_record)) if value is not None]
+    if len(undo) > 1 or (undo and (sessions or record is not None)):
+        raise NoStore("refusing: --revert and --revert-record each stand alone (no --program-sessions or --record)")
+    if record is not None and mode != "apply":
+        raise NoStore("refusing: --record goes with --apply")
+    record_ids = read_record(revert_record) if revert_record is not None else None
+
+    def write_record(audit_id: str) -> None:
+        assert record is not None
+        with open(record, "a") as out:
+            out.write(f"{audit_id}\n")
+            out.flush()
+            os.fsync(out.fileno())
 
     def work(repo: Any, apply: bool) -> dict[str, Any]:
         if revert is not None:
             return _revert(repo, revert, apply=apply)
-        return _walk(repo, apply=apply, program_sessions=sessions)
+        if record_ids is not None:
+            return _revert_record(repo, record_ids, apply=apply)
+        return _walk(repo, apply=apply, program_sessions=sessions, record=write_record if record is not None else None)
 
     try:
         if mode == "apply":

@@ -347,6 +347,61 @@ def test_a_run_lists_only_its_own_audits_with_another_writer_in_between(
     assert "the-other-writer" not in result["audits"] and len(result["audits"]) == 1, result["audits"]
 
 
+def test_a_run_stopped_after_its_write_is_still_undone_from_its_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Audit N05: --record writes each transaction's audit id to the file (flushed) BEFORE the transaction, so a run
+    killed right after a correction commits still names it; --revert-record reverts the corrections it names (labels
+    stay), counts ids whose transaction never landed as absent, and refuses a malformed file."""
+    from severian.infrastructure import label_origins as lo
+
+    ids = _labelled_store(tmp_path / "store")
+    sessions = tmp_path / "tool-sessions.txt"
+    sessions.write_text(f"kensei\tdefault\t{TOOL_SESSION}\n")
+    record = tmp_path / "go-audits.txt"
+    original = SQLiteRepository.label_origins
+
+    def dies_after_the_correction(self, scope, **kwargs):  # type: ignore[no-untyped-def]
+        counts = original(self, scope, **kwargs)
+        if kwargs.get("action") == "origin.correct":
+            raise KeyboardInterrupt  # the process is killed after the commit, before anything else is written
+        return counts
+
+    monkeypatch.setattr(SQLiteRepository, "label_origins", dies_after_the_correction)
+    with pytest.raises(KeyboardInterrupt):
+        lo.run("sqlite", str(tmp_path / "store"), mode="apply", record=record,
+               program_sessions=lo.read_program_sessions(sessions))
+    monkeypatch.setattr(SQLiteRepository, "label_origins", original)
+    assert _origins(tmp_path / "store", ids)[0]["tool prompt"] == "program"
+    recorded = record.read_text().split()
+    assert len(recorded) == 2  # the label batch and the correction batch, each named before it ran
+    record.write_text(record.read_text() + "00000000-0000-4000-8000-000000000000\n")  # named, never committed
+    (tmp_path / "scratch").mkdir()
+    code, dry = _run("--storage", str(tmp_path / "store"), "--revert-record", str(record),
+                     "--scratch", str(tmp_path / "scratch"))
+    assert code == 0 and dry["to_revert"] == {"observations": 1, "memories": 1} and dry["absent"] == 1, dry
+    code, done = _run("--storage", str(tmp_path / "store"), "--revert-record", str(record), "--apply")
+    assert code == 0 and done["reverted"] == {"observations": 1, "memories": 1}, done
+    assert done["labels_kept"] == 1 and done["absent"] == 1
+    observations, memories, _actions = _origins(tmp_path / "store", ids)
+    assert observations["tool prompt"] == "person" and memories["tool prompt"] == "person"
+    assert observations["imported notice"] == "program"  # a label (a row never judged before) stays
+    record.write_text("not-an-audit-id\n")
+    assert _run("--storage", str(tmp_path / "store"), "--revert-record", str(record))[0] == 2
+
+
+def test_the_dry_run_counts_the_memories_it_would_change(tmp_path: Path) -> None:
+    """Audit round 2: an operator sees how many memories would be relabelled, not only how many turns."""
+    _labelled_store(tmp_path / "store")
+    sessions = tmp_path / "tool-sessions.txt"
+    sessions.write_text(f"kensei\tdefault\t{TOOL_SESSION}\n")
+    (tmp_path / "scratch").mkdir()
+    code, dry = _run("--storage", str(tmp_path / "store"), "--program-sessions", str(sessions),
+                     "--scratch", str(tmp_path / "scratch"))
+    assert code == 0 and dry["memories_to_correct"] == {"program": 1} and dry["memories_to_label"] == {
+        "person": 1, "program": 1}, dry
+
+
 def test_an_interrupted_correction_finishes_on_the_next_run(tmp_path: Path) -> None:
     """Audit F01: a run stopped after the observation batch left the turn ``program`` and its fact ``person``; the
     next run must still correct the fact, from the turn's label as it is now."""
