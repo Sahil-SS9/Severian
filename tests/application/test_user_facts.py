@@ -36,6 +36,7 @@ from severian.application.userfacts import (
     MAX_FACTS_PER_MESSAGE,
     MAX_KEPT_REPLIES,
     MAX_KEPT_REPLY_CHARS,
+    PROMPT_VERSION,
     RETRY_PAUSE_S,
     Extraction,
     FactExtractor,
@@ -323,6 +324,23 @@ def test_extractor_numbers_messages_in_order_and_records_cost():
     assert text.index("[1] first thing") < text.index("[2] second thing")
     assert (extractor.prompt_tokens, extractor.completion_tokens, len(extractor.timings)) == (120, 7, 1)
     assert (extractor.batches, extractor.first_failures, extractor.failed_batches) == (1, 0, 0)
+
+
+def test_the_model_is_asked_for_lasting_facts_and_standing_rules_not_chatter():
+    """user-facts-v3 (0.6.10): what goes to the model. v2 saved what the user was doing in the conversation ("the user
+    approved option A", "the user ran a command"); a stricter draft also dropped the user's standing rules ("hold every
+    push until I approve it"). The prompt sent asks for both halves, and facts are stamped with its version."""
+    seen: list = []
+    FactExtractor(opener=model("{}", seen)).extract(["yes, go with option A"])
+    system = seen[0]["messages"][0]
+    assert system["role"] == "system"
+    sent = " ".join(system["content"].split())
+    assert "still be worth knowing in a later, unrelated conversation" in sent
+    assert "Keep the user's standing rules and preferences about how work should be done" in sent
+    assert "Skip what the user is doing or asking for in the current conversation: approvals and go-aheads" in sent
+    assert "Skip anything that only makes sense inside the conversation" in sent
+    assert "Use only what the user said." in sent
+    assert PROMPT_VERSION == "user-facts-v3"
 
 
 def test_extractor_cuts_long_messages_before_sending():
@@ -931,7 +949,7 @@ def test_saving_stays_fast_and_facts_arrive_in_the_background(tmp_path, monkeypa
     assert fact.content == f"{LABEL} The user lives in York."  # same time label as its turn
     raw = next(m for m in bundle.repository.list_memories(SCOPE) if m.kind != "user_fact")
     assert fact.source_observation_ids == raw.source_observation_ids  # the raw turn stays linked
-    assert (fact.model_id, fact.prompt_version, fact.cues, fact.trigger) == ("fake-model", "user-facts-v2", [], None)
+    assert (fact.model_id, fact.prompt_version, fact.cues, fact.trigger) == ("fake-model", "user-facts-v3", [], None)
     assert fact.content in found(bundle, "where does the user live")
     assert extract(bundle).processed == 0  # each turn is done once
     bundle.close()

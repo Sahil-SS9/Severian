@@ -48,6 +48,14 @@ variables; see the Configuration table in the [README](README.md).
   reminders only; cue generation (a model call per memory) also needs `SEVERIAN_ANTICIPATION_CUES=1`. Cues lost
   multi-step answers (13 -> 8 of 17) and made saving 14x slower in their October test, so they stay off while
   reminders are tested and used on their own. A store that never set `SEVERIAN_ANTICIPATION` sees no change.
+- **User facts keep what lasts and skip conversation chatter** (`SEVERIAN_USER_FACTS`; prompt `user-facts-v3`). The
+  facts model is asked for what will still matter in a later, unrelated conversation, including the user's standing
+  rules about how work is done ("no technical debt", "hold every push until I approve it"), and to skip what the user
+  is doing in the current one: approvals, go-aheads, picking an option, asking for an update. On 150 of the owner's
+  own messages: 193 facts -> 125, the same number of messages with a fact (65 -> 66), and standing rules a stricter
+  draft dropped are kept. LongMemEval screen (facts alone, 57 questions, run twice): 23 -> 22 answers held; the one
+  lost was a detail of a pasted paper that v2 saved as the user's own work, and the saved turn still holds it. Facts
+  already saved are unchanged; new facts carry the new prompt version.
 
 ## [0.6.9] - 2026-12-12
 

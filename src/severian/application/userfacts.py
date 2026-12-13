@@ -42,7 +42,7 @@ _log = logging.getLogger(__name__)
 FACTS_JOB = "extract_facts"  # stored in job rows: renaming it strands queued work
 BACKGROUND_JOB_KINDS = (FACTS_JOB,)  # never taken by the normal derive pass
 FACT_KIND = "user_fact"
-PROMPT_VERSION = "user-facts-v2"
+PROMPT_VERSION = "user-facts-v3"
 DEFAULT_FACTS_MODEL = "active:aux"  # a Turbofit alias, like the cue model
 DEFAULT_FACTS_URL = "http://127.0.0.1:8091/v1/chat/completions"
 MAX_FACTS_PER_MESSAGE = 8
@@ -265,19 +265,31 @@ def turn_origin(content: str, source: Mapping[str, Any], *, conversation: bool =
 
 # -- the model call -------------------------------------------------------------------------
 
+# user-facts-v3 (0.6.10): lasting facts and the user's standing rules only. v2 also saved what the user was doing in
+# the conversation ("the user approved option A", "the user ran a command"): on 150 of the owner's own messages it
+# saved 193 facts where v3 saves 125, keeping standing rules ("no technical debt", "hold every push until I approve
+# it") that a stricter draft dropped. LongMemEval screen: 23 -> 22 of 57 answers kept in facts; the one lost was a
+# detail of a pasted paper that v2 wrongly saved as the user's own work (the saved turn still holds it).
 _PROMPT = (
-    "You will be given numbered messages that a user sent to an AI assistant. Extract every fact the user "
-    "states about themselves, their life and the people and things in it: personal information, life events, "
-    "experiences, plans, preferences, possessions, relationships, routines, and anything they ask to be "
-    "remembered or reminded about. Use only what the user said. Write each fact as one short standalone "
-    "sentence, calling the user \"the user\": replace pronouns and vague references with what they refer to, "
-    "and keep names, numbers, places, dates and time expressions exactly as the user gave them. A message can "
-    "hold several facts: write each one. When the user says something changed, state the new situation as its "
-    "own fact (for example, \"I swapped my bike for a car\" gives \"The user no longer has a bike.\" and \"The "
-    "user now has a car.\"). Skip questions, requests and general knowledge that say nothing about the user. "
-    "Answer with a JSON object that maps message numbers to lists of facts, for example {\"1\": [\"The user "
-    "adopted a dog named Max.\"], \"3\": [\"The user prefers aisle seats.\"]}. Leave out messages with no facts. "
-    "If there are none at all, answer {}."
+    "You will be given numbered messages that a user sent to an AI assistant. Extract the facts about the user "
+    "that will still be worth knowing in a later, unrelated conversation: personal information, life events, "
+    "experiences, lasting plans and decisions, preferences, possessions, relationships, routines, the projects "
+    "and tools they own or use, and anything they ask to be remembered or reminded about. Keep the user's "
+    "standing rules and preferences about how work should be done, which hold beyond this request (for example "
+    '"no technical debt", "push back on claims that are not backed by a source", "hold every push until I '
+    'approve it", "send fix lists to me directly"): write each one as a fact. Use only what the user said. Skip '
+    'what the user is doing or asking for in the current conversation: approvals and go-aheads ("yes", '
+    '"proceed", "push it"), picking one of the options offered, asking for an update, a summary, a simpler '
+    "explanation or more detail, saying they pasted, checked, ran or are reviewing something, and questions. "
+    'Skip anything that only makes sense inside the conversation ("option 1", "item 2", "the second one") '
+    "unless the message says what it is. Write each fact as one short standalone sentence, calling the user "
+    '"the user": replace pronouns and vague references with what they refer to, and keep names, numbers, '
+    "places, dates and time expressions exactly as the user gave them; if you cannot say what a vague "
+    "reference means, leave the fact out. A message can hold several facts: write each one. When the user says "
+    'something changed, state the new situation as its own fact (for example, "I swapped my bike for a car" '
+    'gives "The user no longer has a bike." and "The user now has a car."). Answer with a JSON object that maps '
+    'message numbers to lists of facts, for example {"1": ["The user adopted a dog named Max."], "3": ["The '
+    'user prefers aisle seats."]}. Leave out messages with no facts. If there are none at all, answer {}.'
 )
 
 
