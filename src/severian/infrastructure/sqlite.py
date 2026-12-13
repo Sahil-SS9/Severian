@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any, TypeVar
+from uuid import uuid4
 
 from sqlalchemy import (
     JSON,
@@ -1479,18 +1480,23 @@ class SQLiteRepository(TaskNoteStore):
         replace: Iterable[str] = ("",),
         action: str = "origin.label",
         reasons: Mapping[str, str] | None = None,
+        audit_id: str | None = None,
+        only_from_audit: str | None = None,
     ) -> dict[str, int]:
         """Set ``origin`` on rows of this scope whose label is in ``replace`` (see the port)."""
         self._require_scope(scope)
         wanted, replaceable = checked_origin_request(observations, memories, replace, action)
         why = dict(reasons or {})
+        aid = audit_id or str(uuid4())
+        last = func.coalesce(func.json_extract(records.c.payload, "$.origin_audit_id"), "")
         counts = {"observations": 0, "memories": 0}
         changes: list[dict[str, str]] = []
         with self.engine.begin() as connection:
             for record_type, labels in wanted.items():
                 for record_id, value in labels.items():
                     where = (records.c.record_type == record_type, records.c.id == record_id,
-                             *self._scope_predicates(scope))
+                             *self._scope_predicates(scope),
+                             *(() if only_from_audit is None else (last == only_from_audit,)))
                     before = connection.execute(
                         select(func.coalesce(func.json_extract(records.c.payload, "$.origin"), "")).where(*where)
                     ).scalar_one_or_none()
@@ -1499,14 +1505,14 @@ class SQLiteRepository(TaskNoteStore):
                     result = connection.execute(
                         update(records)
                         .where(*where, func.coalesce(func.json_extract(records.c.payload, "$.origin"), "") == before)
-                        .values(payload=func.json_set(records.c.payload, "$.origin", value))
+                        .values(payload=func.json_set(records.c.payload, "$.origin", value, "$.origin_audit_id", aid))
                     )
                     if result.rowcount:
                         counts[f"{record_type}s" if record_type == "observation" else "memories"] += result.rowcount
                         changes.append(origin_change(record_type, record_id, before, value, why))
             if changes:
                 self._insert_audit_in_transaction(connection, scope, action, scope.collection_id,
-                                                  {**counts, "changes": changes})
+                                                  {**counts, "changes": changes}, audit_id=aid)
         return counts
 
     def annotate_memories(
@@ -2676,6 +2682,7 @@ class SQLiteRepository(TaskNoteStore):
         action: str,
         target_id: str,
         metadata: dict[str, Any],
+        audit_id: str | None = None,
     ) -> AuditEvent:
         """Append ONE audit row inside the caller's transaction (M2, W-11.5).
 
@@ -2686,6 +2693,8 @@ class SQLiteRepository(TaskNoteStore):
         append-only — never updated, never deleted.
         """
         audit = AuditEvent(scope=scope, action=action, target_id=target_id, metadata=metadata)
+        if audit_id is not None:
+            audit = audit.model_copy(update={"id": audit_id})
         connection.execute(records.insert().values(**cls._record_values("audit", audit)))
         return audit
 

@@ -321,6 +321,32 @@ def test_a_revised_memory_is_never_corrected_from_its_source(tmp_path: Path) -> 
         repo.close()
 
 
+def test_a_run_lists_only_its_own_audits_with_another_writer_in_between(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Audit N04: a run's audit ids are the ids it gave its own writes, never the difference between two listings, so
+    another writer's correction landing in between is not taken for (and later reverted as) this run's."""
+    from severian.infrastructure import label_origins as lo
+
+    repo = _bare_store(tmp_path / "store")
+    _person_turn(repo, SCOPE, TOOL_SESSION)
+    stranger, _ = _person_turn(repo, SCOPE, "20261201_080000_hu", said="Someone else wrote this.")
+    original = SQLiteRepository.label_origins
+
+    def with_another_writer(self, scope, **kwargs):  # type: ignore[no-untyped-def]
+        counts = original(self, scope, **kwargs)
+        if kwargs.get("action") == "origin.correct" and not getattr(self, "_other_done", False):
+            self._other_done = True
+            original(self, scope, observations={stranger: "program"}, memories={}, replace=("person",),
+                     action="origin.correct", audit_id="the-other-writer")
+        return counts
+
+    monkeypatch.setattr(SQLiteRepository, "label_origins", with_another_writer)
+    result = lo._walk(repo, apply=True, program_sessions=frozenset({("kensei", "default", TOOL_SESSION)}))
+    repo.close()
+    assert "the-other-writer" not in result["audits"] and len(result["audits"]) == 1, result["audits"]
+
+
 def test_an_interrupted_correction_finishes_on_the_next_run(tmp_path: Path) -> None:
     """Audit F01: a run stopped after the observation batch left the turn ``program`` and its fact ``person``; the
     next run must still correct the fact, from the turn's label as it is now."""

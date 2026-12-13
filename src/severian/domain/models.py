@@ -212,6 +212,9 @@ class Observation(BaseModel):
     # M-1: who wrote this evidence (``ORIGINS``), declared by the caller at the write boundary, never read from
     # ``source`` or from model output. ``""`` = written before labels existed; read as unknown.
     origin: str = ""
+    # The id of the ``origin.*`` audit row that last changed ``origin`` (audit N03): a revert acts only on rows whose
+    # last change is the audit it reverses. ``""`` = never relabelled.
+    origin_audit_id: str = ""
 
     @field_validator("origin", mode="before")
     @classmethod
@@ -287,6 +290,8 @@ class Memory(BaseModel):
     # M-1: who wrote what this memory was derived from (see ``derived_origin`` and ``unit_origin``). ``""`` =
     # written before labels existed; read as unknown.
     origin: str = ""
+    # The id of the ``origin.*`` audit row that last changed ``origin`` (audit N03); ``""`` = never relabelled.
+    origin_audit_id: str = ""
 
     @field_validator("origin", mode="before")
     @classmethod

@@ -361,6 +361,8 @@ class ScopedCanonicalPort(Protocol):
         replace: Iterable[str] = ("",),
         action: str = "origin.label",
         reasons: Mapping[str, str] | None = None,
+        audit_id: str | None = None,
+        only_from_audit: str | None = None,
     ) -> dict[str, int]:
         """Set ``origin`` on rows of this scope whose current label is in ``replace``; return how many changed.
 
@@ -372,8 +374,11 @@ class ScopedCanonicalPort(Protocol):
         ``ORIGINS`` (``ValueError`` otherwise, before anything is written). One transaction; when anything changed, one
         audit row lands in it with the counts and ``changes``: every row changed, as ``type``, ``id``, ``from``, ``to``
         and ``reason`` (from ``reasons``, keyed by row id; empty when not given), so each change can be reversed on its
-        own (audit F04). No outbox event: the indexes are brought in line by the caller (``severian label-origins``),
-        which owns the order of the two steps.
+        own (audit F04). ``audit_id`` names that audit row (a fresh id when not given), so the caller knows exactly
+        which audits are its own (audit N04); every changed row carries it as ``origin_audit_id``, and
+        ``only_from_audit`` limits the change to rows whose last origin change is that audit, checked in the same
+        transaction (audit N03: a revert never undoes a newer change). No outbox event: the indexes are brought in line
+        by the caller (``severian label-origins``), which owns the order of the two steps.
         """
         ...
     def annotate_memories(

@@ -16,6 +16,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from sqlalchemy import text as sa_text
 from sqlalchemy.exc import OperationalError
@@ -178,12 +179,18 @@ def _batches(
     return out
 
 
-def _origin_audit_ids(repository: Any, scope: Scope) -> set[str]:
-    return {a.id for a in repository.list_audit(scope) if a.action.startswith("origin.")}
+def _apply(repository: Any, scope: Scope, audits: list[str], **kwargs: Any) -> dict[str, int]:
+    """One audited transaction under an id this run chose (audit N04): only an id whose transaction changed something
+    (and so wrote its audit row) is this run's, never one inferred from what appeared in the store meanwhile."""
+    audit_id = str(uuid4())
+    changed: dict[str, int] = repository.label_origins(scope, audit_id=audit_id, **kwargs)
+    if changed["observations"] or changed["memories"]:
+        audits.append(audit_id)
+    return changed
 
 
 def _walk(repository: Any, *, apply: bool, program_sessions: frozenset[tuple[str, str, str]]) -> dict[str, Any]:
-    audits: set[str] = set()
+    audits: list[str] = []
     to_label: Counter[str] = Counter()
     to_correct: Counter[str] = Counter()
     memories: Counter[str] = Counter()
@@ -199,22 +206,19 @@ def _walk(repository: Any, *, apply: bool, program_sessions: frozenset[tuple[str
         if not apply or not (plan.label_observations or plan.label_memories or plan.correct_observations
                              or plan.correct_memories):
             continue
-        earlier = _origin_audit_ids(repository, scope)
         # Labels first, then corrections: each kind in its own short, audited transactions.
         for batch_observations, batch_memories in _batches(plan.label_observations, plan.label_memories):
-            changed = repository.label_origins(scope, observations=batch_observations, memories=batch_memories,
-                                               replace=_REFINABLE,
+            changed = _apply(repository, scope, audits, observations=batch_observations, memories=batch_memories,
+                             replace=_REFINABLE,
                                                reasons=dict.fromkeys([*batch_observations, *batch_memories],
                                                                      "the origin rules"))
             labelled["observations"] += changed["observations"]
             labelled["memories"] += changed["memories"]
         for batch_observations, batch_memories in _batches(plan.correct_observations, plan.correct_memories):
-            changed = repository.label_origins(scope, observations=batch_observations, memories=batch_memories,
-                                               replace=_CORRECTABLE_MEMORY, action="origin.correct",
-                                               reasons=plan.reasons)
+            changed = _apply(repository, scope, audits, observations=batch_observations, memories=batch_memories,
+                             replace=_CORRECTABLE_MEMORY, action="origin.correct", reasons=plan.reasons)
             corrected["observations"] += changed["observations"]
             corrected["memories"] += changed["memories"]
-        audits |= _origin_audit_ids(repository, scope) - earlier
     result: dict[str, Any] = {
         "observations_to_label": dict(sorted(to_label.items())),
         "observations_to_correct": dict(sorted(to_correct.items())),
@@ -226,7 +230,7 @@ def _walk(repository: Any, *, apply: bool, program_sessions: frozenset[tuple[str
     if apply:
         result["labelled"] = labelled
         result["corrected"] = corrected
-        result["audits"] = sorted(audits)  # the audit rows this run wrote: each one can be reverted (--revert)
+        result["audits"] = sorted(audits)  # the audit rows this run wrote, sorted as before: each can be reverted
     return result
 
 
@@ -234,9 +238,10 @@ def _walk(repository: Any, *, apply: bool, program_sessions: frozenset[tuple[str
 def _revert(repository: Any, audit_id: str, *, apply: bool) -> dict[str, Any]:
     """Put back what one ``origin.label`` or ``origin.correct`` audit row recorded (audit F04).
 
-    A row is put back only while it still holds the label that audit wrote; a row changed since is left and counted
-    as skipped. Audited as ``origin.revert``. A row put back into search needs its index rows again:
-    ``severian audit --repair`` writes them."""
+    A row is put back only while its last origin change is still that audit (audit N03: not merely the same label, so
+    a later correction is never undone by an older audit); a row changed since is left and counted as skipped.
+    Audited as ``origin.revert``. A row put back into search needs its index rows again: ``severian audit --repair``
+    writes them."""
     found = [(scope, audit) for scope in _scopes(repository) for audit in repository.list_audit(scope)
              if audit.id == audit_id]
     if len(found) != 1:
@@ -251,10 +256,10 @@ def _revert(repository: Any, audit_id: str, *, apply: bool) -> dict[str, Any]:
         kind = "observations" if change["type"] == "observation" else "memories"
         get = repository.get_observation if kind == "observations" else repository.get_memory
         try:
-            current = get(scope, change["id"]).origin
+            row = get(scope, change["id"])
         except NotFoundError:
             continue
-        if current == change["to"]:
+        if row.origin == change["to"] and row.origin_audit_id == audit_id:  # audit N03: its last change is this one
             still[kind] += 1
             rows = by_target.setdefault(change["to"], {"observations": {}, "memories": {}})
             rows[kind][change["id"]] = change["from"]
@@ -266,7 +271,8 @@ def _revert(repository: Any, audit_id: str, *, apply: bool) -> dict[str, Any]:
     for target, rows in sorted(by_target.items()):
         for batch_observations, batch_memories in _batches(rows["observations"], rows["memories"]):
             done = repository.label_origins(scope, observations=batch_observations, memories=batch_memories,
-                                            replace=(target,), action="origin.revert", reasons=why)
+                                            replace=(target,), action="origin.revert", reasons=why,
+                                            audit_id=str(uuid4()), only_from_audit=audit_id)
             reverted["observations"] += done["observations"]
             reverted["memories"] += done["memories"]
     result["reverted"] = reverted

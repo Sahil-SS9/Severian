@@ -1851,8 +1851,9 @@ def test_label_origins_fills_only_unlabelled_rows_and_audits_once(backend: Any) 
         Observation(scope=scope, content="user: notice\nassistant: ok", origin="program"))
     memory = backend.add_memory(Memory(scope=scope, kind="fact", content="hi", source_observation_ids=[old.id],
                                        model_id="m", prompt_version="v", confidence=1.0))
-    before = (backend.get_observation(scope, old.id).model_dump(exclude={"origin"}),
-              backend.get_memory(scope, memory.id).model_dump(exclude={"origin"}))
+    stamp = {"origin", "origin_audit_id"}  # the label, and the audit that last changed it (audit N03)
+    before = (backend.get_observation(scope, old.id).model_dump(exclude=stamp),
+              backend.get_memory(scope, memory.id).model_dump(exclude=stamp))
 
     counts = backend.label_origins(scope, observations={old.id: "person", labelled.id: "person"},
                                    memories={memory.id: "assistant"})
@@ -1861,8 +1862,8 @@ def test_label_origins_fills_only_unlabelled_rows_and_audits_once(backend: Any) 
     assert backend.get_observation(scope, old.id).origin == "person"
     assert backend.get_observation(scope, labelled.id).origin == "program"  # a label is never overwritten
     assert backend.get_memory(scope, memory.id).origin == "assistant"
-    after = (backend.get_observation(scope, old.id).model_dump(exclude={"origin"}),
-             backend.get_memory(scope, memory.id).model_dump(exclude={"origin"}))
+    after = (backend.get_observation(scope, old.id).model_dump(exclude=stamp),
+             backend.get_memory(scope, memory.id).model_dump(exclude=stamp))
     assert after == before  # nothing else about the rows changes
     labels = [(a.action, a.metadata) for a in backend.list_audit(scope) if a.action == "origin.label"]
     assert labels == [("origin.label", {
@@ -1951,6 +1952,27 @@ def test_a_correction_records_each_row_and_can_be_reverted_exactly(backend: Any)
                                  action="origin.revert") == {"observations": 1, "memories": 0}  # back to unlabelled
     with pytest.raises(ValueError):  # only a revert may write the empty label
         backend.label_origins(scope, observations={unlabelled.id: ""}, memories={}, replace=("",))
+
+
+def test_a_revert_touches_only_rows_whose_last_change_is_that_audit(backend: Any) -> None:
+    """Audit N03: correct (audit A), revert A, correct again (audit B): reverting A a second time must change nothing,
+    though the row holds the same label A wrote. Each changed row carries the id of the audit that last changed it,
+    and the caller names the audit row's id, so it knows its own audits exactly (audit N04)."""
+    scope = _unique_scope()
+    backend.create_collection(Collection(id=scope.collection_id, tenant_id=scope.tenant_id, name="c"))
+    turn, _job = backend.add_observation_and_enqueue(Observation(scope=scope, content="user: t", origin="person"))
+    first = backend.label_origins(scope, observations={turn.id: "program"}, memories={}, replace=("person",),
+                                  action="origin.correct", audit_id="audit-a")
+    assert first == {"observations": 1, "memories": 0}
+    assert backend.get_observation(scope, turn.id).origin_audit_id == "audit-a"
+    assert [a.id for a in backend.list_audit(scope) if a.action == "origin.correct"] == ["audit-a"]
+    undo = {"observations": {turn.id: "person"}, "memories": {}, "replace": ("program",), "action": "origin.revert"}
+    assert backend.label_origins(scope, **undo, only_from_audit="audit-a", audit_id="revert-1")["observations"] == 1
+    assert backend.label_origins(scope, observations={turn.id: "program"}, memories={}, replace=("person",),
+                                 action="origin.correct", audit_id="audit-b")["observations"] == 1
+    assert backend.label_origins(scope, **undo, only_from_audit="audit-a", audit_id="revert-2")["observations"] == 0
+    assert backend.get_observation(scope, turn.id).origin == "program"
+    assert backend.label_origins(scope, **undo, only_from_audit="audit-b", audit_id="revert-3")["observations"] == 1
 
 
 def test_annotate_memories_fills_only_empty_fields_of_active_memories(backend: Any) -> None:

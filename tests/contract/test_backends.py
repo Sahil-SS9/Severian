@@ -203,6 +203,8 @@ class _FakeRepository:
         replace: Iterable[str] = ("",),
         action: str = "origin.label",
         reasons: Mapping[str, str] | None = None,
+        audit_id: str | None = None,
+        only_from_audit: str | None = None,
     ) -> dict[str, int]:
         if action not in {"origin.label", "origin.correct", "origin.revert"}:
             raise ValueError("not an origin action")
@@ -215,8 +217,10 @@ class _FakeRepository:
             for record_id, value in labels.items():
                 key = self._key(scope, record_id)
                 found = store.get(key)
-                if found is not None and found.origin in set(replace):
-                    store[key] = found.model_copy(update={"origin": value})  # type: ignore[assignment]
+                last_ok = only_from_audit is None or found is not None and found.origin_audit_id == only_from_audit
+                if found is not None and found.origin in set(replace) and last_ok:
+                    store[key] = found.model_copy(  # type: ignore[assignment]
+                        update={"origin": value, "origin_audit_id": audit_id or "fake-audit"})
                     counts[name] += 1
         return counts
 

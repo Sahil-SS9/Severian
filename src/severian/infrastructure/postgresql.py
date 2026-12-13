@@ -32,6 +32,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, TypeVar, cast
+from uuid import uuid4
 
 from sqlalchemy import (
     Column,
@@ -594,6 +595,7 @@ class PostgreSQLBackend(TaskNoteStore):
         action: str,
         target_id: str,
         metadata: dict[str, Any],
+        audit_id: str | None = None,
     ) -> AuditEvent:
         """Append ONE audit row inside the caller's transaction (M2, W-11.5).
 
@@ -604,6 +606,8 @@ class PostgreSQLBackend(TaskNoteStore):
         append-only — never updated, never deleted.
         """
         audit = AuditEvent(scope=scope, action=action, target_id=target_id, metadata=metadata)
+        if audit_id is not None:
+            audit = audit.model_copy(update={"id": audit_id})
         connection.execute(records.insert().values(**PostgreSQLBackend._record_values("audit", audit)))
         return audit
 
@@ -1612,18 +1616,23 @@ class PostgreSQLBackend(TaskNoteStore):
         replace: Iterable[str] = ("",),
         action: str = "origin.label",
         reasons: Mapping[str, str] | None = None,
+        audit_id: str | None = None,
+        only_from_audit: str | None = None,
     ) -> dict[str, int]:
         """Set ``origin`` on rows of this scope whose label is in ``replace`` (see the port)."""
         self._require_scope(scope)
         wanted, replaceable = checked_origin_request(observations, memories, replace, action)
         why = dict(reasons or {})
+        aid = audit_id or str(uuid4())
+        last = func.coalesce(records.c.payload["origin_audit_id"].astext, "")
         counts = {"observations": 0, "memories": 0}
         changes: list[dict[str, str]] = []
         with self.engine.begin() as connection:
             for record_type, labels in wanted.items():
                 for record_id, value in labels.items():
                     where = (records.c.record_type == record_type, records.c.id == record_id,
-                             *self._scope_predicates(scope))
+                             *self._scope_predicates(scope),
+                             *(() if only_from_audit is None else (last == only_from_audit,)))
                     current = func.coalesce(records.c.payload["origin"].astext, "")
                     before = connection.execute(select(current).where(*where)).scalar_one_or_none()
                     if before is None or before not in replaceable:
@@ -1631,14 +1640,15 @@ class PostgreSQLBackend(TaskNoteStore):
                     result = connection.execute(
                         update(records)
                         .where(*where, current == before)
-                        .values(payload=records.c.payload.op("||")(literal({"origin": value}, type_=JSONB)))
+                        .values(payload=records.c.payload.op("||")(
+                            literal({"origin": value, "origin_audit_id": aid}, type_=JSONB)))
                     )
                     if result.rowcount:
                         counts[f"{record_type}s" if record_type == "observation" else "memories"] += result.rowcount
                         changes.append(origin_change(record_type, record_id, before, value, why))
             if changes:
                 self._insert_audit_in_transaction(connection, scope, action, scope.collection_id,
-                                                  {**counts, "changes": changes})
+                                                  {**counts, "changes": changes}, audit_id=aid)
         return counts
 
     def annotate_memories(
