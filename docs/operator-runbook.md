@@ -540,10 +540,31 @@ Severian is designed **local-first**. The current posture:
   ```
 
   Only turns the Hermes provider wrote are judged; imported history stays
-  `unknown`. To undo the hiding, set `SEVERIAN_INDEX_PROGRAM_TURNS=1` for every
+  `unknown` (0.6.10 judges it too: see below). To undo the hiding, set `SEVERIAN_INDEX_PROGRAM_TURNS=1` for every
   process that opens the store, restart them, and run `severian audit --repair`
   (it writes back the index rows the audit then reports missing); the labels
   stay as a record.
+
+- **Correct a tool's sessions and date older memories (0.6.10).** A session
+  Hermes runs for a tool (`hermes chat --source tool`) is saved as `program`
+  from 0.6.10. Turns saved earlier were labelled `person`; correct them from
+  evidence, with a fresh backup first:
+
+  ```bash
+  # tenant<TAB>profile<TAB>session id, one line per tool session (for Hermes: sessions with source "tool")
+  severian label-origins --storage <folder> --program-sessions sessions.txt                               # dry run: counts
+  severian label-origins --storage <folder> --program-sessions sessions.txt --apply --record run.ids      # corrects; names each step first
+  severian audit        --database … --fts … --vectors …                                                   # then prune-index --apply, as above
+  severian annotate-memories --storage <folder> --event-time [--triggers] [--apply]                       # fills empty dates only
+  ```
+
+  The same run also labels imported history that is still `unknown`. A `person`
+  turn changes only when its session is listed for that exact tenant and profile,
+  and a memory someone revised is never changed. Every change is recorded row by
+  row. To undo: `severian label-origins --storage <folder> --revert-record run.ids
+  --apply` puts back every correction the record names, even after an
+  interrupted run; `--revert <audit id>` undoes one step. A row changed again
+  since is left alone.
 
 ## 6. systemd unit example (API + worker)
 

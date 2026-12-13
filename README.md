@@ -247,7 +247,7 @@ uv run python examples/quickstart.py
 | **MCP** | full seven-tool surface over stdio for Claude Code, Codex, OpenCode and Claude Desktop: [docs/integrations.md](docs/integrations.md). Tools: ingest, search, get, correct, forget, task progress, shared search. Launch is fail-closed: pin `--tenant-id`/`--profile-id` (or the `SEVERIAN_MCP_*` pair), or pass `--trusted-single-tenant` on a trusted single-user host. |
 | **Python** | `severian.composition.build_bundle(...)`; see [examples/quickstart.py](examples/quickstart.py) |
 | **HTTP** | `uv run severian serve` (dev server); client in `severian.sdk.client` |
-| **CLI** | `severian ingest / search / work / export / import / audit / prune-index / rebuild-vectors / jobs requeue / ...` (`--help` lists all) |
+| **CLI** | `severian ingest / search / work / export / import / audit / doctor / prune-index / rebuild-vectors / label-origins / annotate-memories / jobs requeue / ...` (`--help` lists all) |
 
 The MCP launch binding pins **tenant and profile only**; `collection_id`, `agent_id` and `session_id` stay
 caller-chosen for each tool call. Give every harness its own profile in [docs/integrations.md](docs/integrations.md).
@@ -267,6 +267,10 @@ Behaviour switches are environment variables, so the same code serves benchmarks
 | `SEVERIAN_DATE_STAMPS` | off (**recommended on**) | Writes real dates next to relative times when saving |
 | `SEVERIAN_TRUTH_RESOLUTION` | off (**recommended on**) | Memories a newer fact replaced leave the current view and stay in history |
 | `SEVERIAN_RELATION_EVENT_TIME` | off | Dates graph relations from their source message: a relation starts when that message was written and a replaced value ends at the newer statement's time, with half-open windows |
+| `SEVERIAN_EVENT_TIME` | off (**recommended on**) | Time-aware recall: each memory records when the thing it describes happened ("last Tuesday" read against when the message was written; rules only, no model; unclear dates are left empty), and time words in a question ("in August", "last month") favour memories from that period. It lifts matching memories and never hides others. `severian annotate-memories --event-time` dates memories saved before it was on |
+| `SEVERIAN_DROP_EMPTY` | off (**recommended on**) | Results that carry nothing an answer can use (a note that only names the user, a note about the conversation, a bare question with no reply) move behind every other result. They are never removed, so a small scope keeps all its results |
+| `SEVERIAN_ANTICIPATION` | off | Instructions for later ("next time I mention X, remind me to Y") get a trigger, and a later turn that matches it brings the reminder back. Since 0.6.10 this needs no model call. `severian annotate-memories --triggers` adds triggers to older memories |
+| `SEVERIAN_ANTICIPATION_CUES` | off | Also generates cues for every memory with a model call. Measured as harmful (multi-step answers 13 -> 8 of 17, saving 14x slower): leave off |
 | `SEVERIAN_RERANK` | off (**recommended**: `cross-encoder/ms-marco-MiniLM-L6-v2`) | Re-ranks the fused candidates |
 | `SEVERIAN_SIDECAR_GPU_MIB` | unset (no ceiling) | A GPU memory ceiling for the shared embedding sidecar, in MiB the process has reserved from the CUDA allocator (`nvidia-smi` shows about 316 MiB more for the CUDA context, measured on an RTX 3090). When set, model calls (embedding and rerank) run one at a time in arrival order, and after any call that leaves the process above the ceiling the cached GPU memory is released. Unset, calls run in parallel as before. A CPU sidecar ignores it with a warning |
 | `SEVERIAN_SIDECAR_MAX_TOKENS` | unset (the model's own limit) | Cuts every text the sidecar encodes to this many model tokens. A text longer than the bound gets a different vector, so set it before indexing, not after |
