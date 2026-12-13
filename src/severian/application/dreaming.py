@@ -25,6 +25,7 @@ via the worker's existing job/lease lifecycle.
 """
 from __future__ import annotations
 
+import bisect
 import hashlib
 import re
 from collections.abc import Collection, Iterable
@@ -439,26 +440,41 @@ _MINHASH_ROWS = 2
 _MINHASH_SEED = 0x5E5E
 
 
-def _minhash_signature(tokens: set[str]) -> list[int]:
+def _token_hashes(token: str) -> tuple[int, ...]:
+    """The token's min-hash input for every (band, row), in signature order: 32-bit sha256 prefixes."""
+    return tuple(
+        int.from_bytes(hashlib.sha256(f"{_MINHASH_SEED}:{band}:{row}{token}".encode()).digest()[:4], "big")
+        for band in range(_MINHASH_BANDS)
+        for row in range(_MINHASH_ROWS)
+    )
+
+
+def _minhash_signature(tokens: set[str], cache: dict[str, tuple[int, ...]] | None = None) -> list[int]:
     """Per-band MinHash signature of a token set (deterministic).
 
     Each band is ROWS independent min-hash values packed into one int
     (each value 32 bits). Two sets with Jaccard s collide on a band with
     probability ~s^ROWS (all rows must match), so shared-band candidates
     are exactly the near-duplicate/contradiction pairs we want.
+
+    ``cache`` (0.6.10) keeps each token's hashes across documents of one pass: a word is hashed once per pass, not
+    once per memory it appears in (100 of the nightly pass's 310 seconds were rehashing). Same values either way.
     """
+    if cache is None:
+        cache = {}
+    per_token = []
+    for token in tokens:
+        hashes = cache.get(token)
+        if hashes is None:
+            hashes = cache[token] = _token_hashes(token)
+        per_token.append(hashes)
     signature: list[int] = []
     for band in range(_MINHASH_BANDS):
-        salt = f"{_MINHASH_SEED}:{band}"
         packed = 0
         for row in range(_MINHASH_ROWS):
-            minimum: int | None = None
-            for token in tokens:
-                digest = hashlib.sha256((salt + f":{row}" + token).encode("utf-8")).digest()
-                value = int.from_bytes(digest[:4], "big")
-                if minimum is None or value < minimum:
-                    minimum = value
-            packed = (packed << 32) | (minimum if minimum is not None else 0)
+            slot = band * _MINHASH_ROWS + row
+            minimum = min((hashes[slot] for hashes in per_token), default=0)
+            packed = (packed << 32) | minimum
         signature.append(packed)
     return signature
 
@@ -499,6 +515,7 @@ def _candidate_batches(
     memories: list[Memory],
     *,
     batch_size: int = 50_000,
+    min_jaccard: float = 0.0,
 ) -> Iterable[list[tuple[int, int]]]:
     """Bounded-memory candidate generator (zero-debt 5.2).
 
@@ -521,8 +538,18 @@ def _candidate_batches(
     exact duplicates by definition) drops the template ratio to ~4e-5
     while the stopword-filtered signature preserves the measured 0.34
     ratio / 100% recall on genuinely diverse corpora.
+
+    ``min_jaccard`` (0.6.10): an LSH pair whose Jaccard cannot reach it is never built. Jaccard over the full token
+    sets is at most min(|A|, |B|) / max(|A|, |B|), so a caller that discards pairs under a threshold loses nothing by
+    passing it; the pairs kept are the unpruned ones, in the same order. On a copy of the live store (28,593
+    memories) the unpruned scan built 52 million pairs, almost all far apart in length.
     """
     contents = [m.content for m in memories]
+    sizes = [len(_tokens(content)) for content in contents] if min_jaccard > 0 else []
+
+    def reachable(a: int, b: int) -> bool:
+        small, large = (sizes[a], sizes[b]) if sizes[a] <= sizes[b] else (sizes[b], sizes[a])
+        return large > 0 and small >= min_jaccard * large
 
     # Pass A: exact-duplicate condensation.
     digest_groups: dict[str, list[int]] = {}
@@ -551,11 +578,12 @@ def _candidate_batches(
         rep_tokens[rep] = tokens
 
     bucket: dict[tuple[int, int], list[int]] = {}
+    hash_cache: dict[str, tuple[int, ...]] = {}
     for rep in reps:
         toks = rep_tokens[rep]
         if not toks:
             continue  # all-stopword content: jaccard vs anything is 0
-        signature = _minhash_signature(toks)
+        signature = _minhash_signature(toks, hash_cache)
         for band, value in enumerate(signature):
             bucket.setdefault((band, value), []).append(rep)
         if len(toks) <= _STOPWORD_HEAVY_FALLBACK_TOKENS:
@@ -566,21 +594,26 @@ def _candidate_batches(
             # a second blocking key. Bounded: such docs are rare in real
             # corpora (template/diverse have 6-13 filtered tokens), so the
             # fallback cannot re-create dense degeneration.
-            full_sig = _minhash_signature(_tokens(memories[rep].content))
+            full_sig = _minhash_signature(_tokens(memories[rep].content), hash_cache)
             for band, value in enumerate(full_sig):
                 bucket.setdefault((band, value), []).append(rep)
 
-    seen: set[tuple[int, int]] = set()
+    # A pair is remembered as one int (low * n + high): a third of the memory of a set of tuples (0.6.10).
+    seen: set[int] = set()
+    width = len(memories)
     for _band_value, indices in bucket.items():
         if len(indices) < 2:
             continue
         pairs = []
-        for pos, a in enumerate(indices):
-            for b in indices[pos + 1 :]:
-                pair = (a, b) if a < b else (b, a)
-                if pair in seen:
+        for a, later in _bucket_partners(indices, sizes, min_jaccard):
+            for b in later:
+                if sizes and not reachable(a, b):
                     continue
-                seen.add(pair)
+                pair = (a, b) if a < b else (b, a)
+                key = pair[0] * width + pair[1]
+                if key in seen:
+                    continue
+                seen.add(key)
                 pairs.append(pair)
                 if len(pairs) >= batch_size:
                     yield pairs
@@ -589,7 +622,35 @@ def _candidate_batches(
             yield pairs
 
 
-def _lsh_candidates(memories: list[Memory]) -> list[tuple[int, int]]:
+def _bucket_partners(
+    indices: list[int], sizes: list[int], min_jaccard: float
+) -> Iterable[tuple[int, list[int]]]:
+    """For each position in a bucket: its memory and the later members it is paired with, in bucket order.
+
+    Unpruned (no sizes): every later member. Pruned: only later members whose size is within the reachable band
+    [min_jaccard * size, size / min_jaccard], found by bisecting the bucket sorted by size instead of walking it all
+    (0.6.10; a large bucket of short and long memories was the quadratic part). Order is the unpruned order."""
+    if not sizes:
+        for pos, a in enumerate(indices):
+            yield a, indices[pos + 1 :]
+        return
+    by_size = sorted(range(len(indices)), key=lambda p: sizes[indices[p]])
+    ordered_sizes = [sizes[indices[p]] for p in by_size]
+    for pos, a in enumerate(indices):
+        size = sizes[a]
+        low = bisect.bisect_left(ordered_sizes, min_jaccard * size - 1e-9)
+        high = bisect.bisect_right(ordered_sizes, size / min_jaccard + 1e-9) if min_jaccard > 0 else len(by_size)
+        later = sorted(p for p in by_size[low:high] if p > pos)
+        yield a, [indices[p] for p in later]
+
+
+def _streamed_candidates(memories: list[Memory], *, min_jaccard: float = 0.0) -> Iterable[tuple[int, int]]:
+    """The :func:`_lsh_candidates` pairs in the same order, one at a time (never materialised)."""
+    for batch in _candidate_batches(memories, min_jaccard=min_jaccard):
+        yield from batch
+
+
+def _lsh_candidates(memories: list[Memory], *, min_jaccard: float = 0.0) -> list[tuple[int, int]]:
     """Candidate index pairs (i<j) that share >=1 MinHash band.
 
     Deterministic: bucket by (band, signature-value); any pair landing
@@ -600,7 +661,7 @@ def _lsh_candidates(memories: list[Memory]) -> list[tuple[int, int]]:
     same passes — identical pair set, deterministic order.
     """
     out: list[tuple[int, int]] = []
-    for batch in _candidate_batches(memories):
+    for batch in _candidate_batches(memories, min_jaccard=min_jaccard):
         out.extend(batch)
     return out
 
@@ -625,10 +686,14 @@ def _tokens_cached(contents: list[str]) -> list[set[str]]:
 
 
 def _jaccard_tokens(ta: set[str], tb: set[str]) -> float:
-    """Jaccard over already-tokenized sets (mirror of :func:`jaccard`)."""
+    """Jaccard over already-tokenized sets (mirror of :func:`jaccard`).
+
+    |A ∪ B| is |A| + |B| - |A ∩ B| exactly, so the union set is never built (0.6.10: half the time of the nightly
+    pass's 28 million comparisons). Same value, same float."""
     if not ta or not tb:
         return 0.0
-    return len(ta & tb) / len(ta | tb)
+    shared = len(ta & tb)
+    return shared / (len(ta) + len(tb) - shared)
 
 
 def detect_contradictions(
@@ -702,7 +767,9 @@ def triage(
             statements_by_index[index] = statements(memories[index].content)
         return statements_by_index[index]
 
-    for a_idx, b_idx in _lsh_candidates(memories):
+    # Pairs under the contradiction threshold are discarded below, so they need never be built; they are read in
+    # batches as they are produced, never held as one list (0.6.10).
+    for a_idx, b_idx in _streamed_candidates(memories, min_jaccard=contradiction_jaccard):
         tokens_a = tokens[a_idx]
         tokens_b = tokens[b_idx]
         sim = _jaccard_tokens(tokens_a, tokens_b)
@@ -1067,7 +1134,9 @@ class ConsolidationService:
         used: set[str] = set()
         ordered = sorted(memories, key=lambda m: (m.created_at, m.id))
         # Build LSH candidates on the ordered list (same order → same indices).
-        candidate_pairs = _lsh_candidates(ordered)
+        # Only duplicate verdicts are acted on below, and a duplicate is at least duplicate_jaccard similar
+        # (dreamtriage.classify_pair), so pairs that cannot reach it are never built (0.6.10).
+        candidate_pairs = _lsh_candidates(ordered, min_jaccard=self._duplicate_jaccard)
         # Build adjacency: for each ordered index, which other ordered indices
         # are LSH candidates? Sorted for deterministic iteration.
         adjacency: dict[int, list[int]] = {}

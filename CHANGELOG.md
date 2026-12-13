@@ -34,6 +34,15 @@ variables; see the Configuration table in the [README](README.md).
   are filled, in short audited transactions (`memory.annotate`). Dry run by default. Store method:
   `annotate_memories` on both backends.
 
+### Performance
+- **The nightly dreaming pass is three times faster with the same results.** The contradiction scan built every
+  MinHash candidate pair (52 million on a copy of the live store) and scored each one. It now never builds a pair whose
+  Jaccard cannot reach the threshold it acts on (Jaccard is at most the ratio of the two token counts), hashes each
+  word once per pass instead of once per memory, scores without building the union set, and streams the pairs. The
+  duplicate step gets the same pruning at its own threshold. On the copy (28,593 memories): consolidate 541 s -> 175 s,
+  curate 214 s -> 71 s, peak memory 6.7 GB -> 3.0 GB; every verdict and duplicate group identical (sha256 of the full
+  ordered lists).
+
 ### Changed
 - **Reminders switch on without cues.** `SEVERIAN_ANTICIPATION` now turns on instructions-for-later and their
   reminders only; cue generation (a model call per memory) also needs `SEVERIAN_ANTICIPATION_CUES=1`. Cues lost
