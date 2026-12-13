@@ -511,6 +511,15 @@ def _minhash_signature(tokens: set[str], cache: dict[str, tuple[int, ...]] | Non
 _STOPWORD_HEAVY_FALLBACK_TOKENS = 2
 
 
+def _can_reach(size_a: int, size_b: int, floor: float) -> bool:
+    """Can two token sets of these sizes reach a Jaccard of ``floor``? Jaccard is at most min / max, so this is the
+    exact bound. It is compared with the same division the final score uses (``_jaccard_tokens``), never a product:
+    ``29 / 35 * 35`` is 29.000000000000004, which would prune a pair sitting exactly on a 29/35 threshold (audit F14).
+    """
+    small, large = (size_a, size_b) if size_a <= size_b else (size_b, size_a)
+    return large > 0 and small / large >= floor
+
+
 def _candidate_batches(
     memories: list[Memory],
     *,
@@ -548,8 +557,7 @@ def _candidate_batches(
     sizes = [len(_tokens(content)) for content in contents] if min_jaccard > 0 else []
 
     def reachable(a: int, b: int) -> bool:
-        small, large = (sizes[a], sizes[b]) if sizes[a] <= sizes[b] else (sizes[b], sizes[a])
-        return large > 0 and small >= min_jaccard * large
+        return _can_reach(sizes[a], sizes[b], min_jaccard)
 
     # Pass A: exact-duplicate condensation.
     digest_groups: dict[str, list[int]] = {}

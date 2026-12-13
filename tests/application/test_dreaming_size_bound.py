@@ -9,6 +9,7 @@ On a copy of the live store the unpruned pass built 52 million candidate pairs t
 from __future__ import annotations
 
 import hashlib
+import math
 import random
 from datetime import UTC, datetime, timedelta
 
@@ -114,3 +115,53 @@ def _service() -> dreaming.ConsolidationService:
     service._duplicate_jaccard = dreaming._DUPLICATE_JACCARD
     service._contradiction_jaccard = dreaming._CONTRADICTION_JACCARD
     return service
+
+
+# -- audit F14/F15: the bound at the threshold, for any threshold ----------------------------------------------------
+
+
+def test_a_size_ratio_exactly_on_the_floor_is_always_reachable() -> None:
+    """Audit F14: the bound is compared with the same division the final score uses, so a pair whose size ratio is
+    exactly the threshold (29/35, say, where 29/35 * 35 is 29.000000000000004) is never pruned, for every threshold a
+    caller may set; anything above the ratio is."""
+    for large in range(1, 201):
+        for small in range(0, large + 1):
+            ratio = small / large
+            assert dreaming._can_reach(small, large, ratio), (small, large)
+            assert dreaming._can_reach(large, small, ratio), (small, large)  # either order
+            assert not dreaming._can_reach(small, large, math.nextafter(ratio, 2.0)), (small, large)
+    assert not dreaming._can_reach(0, 0, 0.6)  # an empty memory reaches nothing
+
+
+def _nested(sizes: tuple[int, int]) -> list[Memory]:
+    """Two memories whose token sets are nested: Jaccard = small / large exactly, the bound's own value."""
+    words = (
+        "amber basil cedar dune ember fjord grove heath inlet juniper kelp lagoon meadow nectar orchard pebble quartz "
+        "ridge sorrel thicket umber valley willow yarrow zephyr acorn bramble clover delta fennel garnet hollow ivy "
+        "jasper kestrel lichen marsh"
+    ).split()[: max(sizes)]
+    assert len(words) == max(sizes)
+    return [Memory(id=f"n{k}", scope=SCOPE, kind="fact", content=" ".join(words[:size]),
+                   source_observation_ids=[f"o{k}"], model_id="m", prompt_version="v", confidence=0.5,
+                   created_at=BASE + timedelta(minutes=k))
+            for k, size in enumerate(sizes)]
+
+
+@pytest.mark.parametrize(("sizes", "threshold"), [((4, 5), 0.8), ((8, 10), 0.8), ((29, 35), 29 / 35)])
+def test_a_duplicate_exactly_on_the_threshold_is_grouped_as_without_pruning(
+    sizes: tuple[int, int], threshold: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Audit F15: a duplicate at exactly the duplicate threshold (the default 0.8, and a custom one) is grouped, the
+    same group the unpruned pass finds. Pruning duplicate candidates even 1e-7 above the threshold loses it."""
+    memories = _nested(sizes)
+    service = _service()
+    service._duplicate_jaccard = threshold
+    pruned = dreaming.ConsolidationService._find_duplicate_groups(service, memories)
+    original = dreaming._lsh_candidates
+    monkeypatch.setattr(dreaming, "_lsh_candidates", lambda ms, min_jaccard=0.0: original(ms, min_jaccard=0.0))
+    assert dreaming.ConsolidationService._find_duplicate_groups(service, memories) == pruned
+    assert [g.superseded_ids for g in pruned] == [("n0",)], pruned
+    raised = lambda ms, min_jaccard=0.0: original(ms, min_jaccard=min_jaccard + 1e-7)  # noqa: E731
+    monkeypatch.setattr(dreaming, "_lsh_candidates", raised)
+    assert dreaming.ConsolidationService._find_duplicate_groups(service, memories) == []  # the test bites
+
