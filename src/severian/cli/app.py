@@ -1465,7 +1465,8 @@ def label_origins(
     ),
     program_sessions: Path | None = typer.Option(
         None, "--program-sessions",
-        help="A file of session ids (one a line) a program ran, e.g. Hermes sessions with source=tool.",
+        help="A file of 'profile<TAB>session id' lines: sessions a program ran (e.g. Hermes sessions with "
+        "source=tool); any other line refuses the file.",
     ),
 ) -> None:
     """Label who wrote the rows saved before origin labels existed (M-1). A dry run unless --apply is given.
@@ -1474,9 +1475,9 @@ def label_origins(
     prints what each active observation and memory would be labelled; --apply writes the labels in short transactions
     of at most 1,000 rows, each with its own audit row, so the store is never locked for long. A labelled row is never
     relabelled, except: a row still unknown is judged again by the current rules (imported history from the old
-    memory system included), and with --program-sessions a person row from one of those sessions is corrected to
-    program (audited as origin.correct). A second or interrupted run is safe to repeat. Prints one JSON object
-    (counts only). Exit code 2 on a refusal.
+    memory system included), and with --program-sessions a person row from one of those sessions, in the profile
+    named beside it, is corrected to program (audited as origin.correct). A second or interrupted run is safe to
+    repeat. Prints one JSON object (counts only). Exit code 2 on a refusal.
     """
     # Imported here: they load the PostgreSQL dialect, which no other command needs.
     from severian.infrastructure.backfill_memory_sources import NoStore, named_store

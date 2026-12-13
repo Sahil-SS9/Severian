@@ -197,7 +197,7 @@ def test_apply_refines_unknown_imported_rows(tmp_path: Path) -> None:
 def test_program_sessions_correct_a_tools_turns(tmp_path: Path) -> None:
     ids = _labelled_store(tmp_path / "store")
     sessions = tmp_path / "tool-sessions.txt"
-    sessions.write_text(f"# sessions Hermes recorded with source=tool\n{TOOL_SESSION}\n\n")
+    sessions.write_text(f"# Hermes sessions with source=tool: profile, session id\ndefault\t{TOOL_SESSION}\n\n")
     (tmp_path / "scratch").mkdir()
     before = _digest(tmp_path / "store")
     code, dry = _run("--storage", str(tmp_path / "store"), "--program-sessions", str(sessions),
@@ -211,6 +211,89 @@ def test_program_sessions_correct_a_tools_turns(tmp_path: Path) -> None:
     assert sorted(set(actions)) == ["origin.correct", "origin.label"]
     code, again = _run("--storage", str(tmp_path / "store"), "--program-sessions", str(sessions), "--apply")
     assert again["corrected"] == {"observations": 0, "memories": 0}
+
+
+def _person_turn(repo: SQLiteRepository, scope: Scope, session: str, *, platform: str = "discord") -> tuple[str, str]:
+    """A ``person`` turn (as 0.6.9 labels it) and the fact drawn from it; returns (observation id, memory id)."""
+    stored, _job = repo.add_observation_and_enqueue(Observation(
+        scope=scope, content="user: I live in Leeds.\nassistant: Noted.", origin="person",
+        source={**HERMES, "platform": platform, "session_id": session}))
+    memory = Memory(scope=scope, kind="fact", content="I live in Leeds.", source_observation_ids=[stored.id],
+                    model_id="m", prompt_version="v", confidence=1.0, origin="person")
+    repo.add_memory(memory)
+    return stored.id, memory.id
+
+
+def _bare_store(folder: Path) -> SQLiteRepository:
+    folder.mkdir(parents=True, exist_ok=True)
+    repo = SQLiteRepository(folder / "severian.db")
+    repo.initialize()
+    repo.create_collection(Collection(id="profile", tenant_id="kensei", name="profile"))
+    return repo
+
+
+def test_a_person_row_is_corrected_only_on_tool_session_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Audit F03: a ``person`` row is never relabelled by the general rules alone (here: a platform the facts
+    worker skips), only because its own session is named as a tool's, in its own profile."""
+    monkeypatch.setenv("SEVERIAN_FACTS_SKIP_PLATFORMS", "api_server")
+    repo = _bare_store(tmp_path / "store")
+    observation, memory = _person_turn(repo, SCOPE, "20261201_080000_hu", platform="api_server")
+    repo.close()
+    unrelated = tmp_path / "tool-sessions.txt"
+    unrelated.write_text(f"default\t{TOOL_SESSION}\n")
+    for extra in ((), ("--program-sessions", str(unrelated))):
+        code, body = _run("--storage", str(tmp_path / "store"), "--apply", *extra)
+        assert code == 0 and body["corrected"] == {"observations": 0, "memories": 0}, body
+    repo = SQLiteRepository(tmp_path / "store" / "severian.db")
+    try:
+        assert (repo.get_observation(SCOPE, observation).origin, repo.get_memory(SCOPE, memory).origin) == (
+            "person", "person")
+    finally:
+        repo.close()
+
+
+def test_program_sessions_are_scoped_to_their_profile(tmp_path: Path) -> None:
+    """Audit F03: the same session id in another profile is a different session; only the one named is corrected."""
+    other = SCOPE.model_copy(update={"profile_id": "octacon", "agent_id": "octacon"})
+    repo = _bare_store(tmp_path / "store")
+    tool_turn, _ = _person_turn(repo, SCOPE, TOOL_SESSION)
+    namesake, _ = _person_turn(repo, other, TOOL_SESSION)
+    repo.close()
+    sessions = tmp_path / "tool-sessions.txt"
+    sessions.write_text(f"default\t{TOOL_SESSION}\n")
+    code, body = _run("--storage", str(tmp_path / "store"), "--program-sessions", str(sessions), "--apply")
+    assert code == 0 and body["corrected"] == {"observations": 1, "memories": 1}
+    repo = SQLiteRepository(tmp_path / "store" / "severian.db")
+    try:
+        assert repo.get_observation(SCOPE, tool_turn).origin == "program"
+        assert repo.get_observation(other, namesake).origin == "person"
+    finally:
+        repo.close()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        f"{TOOL_SESSION}\n",  # no profile
+        f"default\t{TOOL_SESSION}\textra\n",  # a third field
+        "default\ttool\rnormal\n",  # a control character inside an id
+        "default\tsession with spaces\n",
+        "de fault\tabc\n",
+    ],
+)
+def test_a_malformed_program_sessions_file_is_refused(tmp_path: Path, body: str) -> None:
+    """Audit F03: a line that is not exactly ``profile<TAB>session`` of plain id characters refuses the whole file,
+    so a newline or stray character inside an id can never name some other session."""
+    _labelled_store(tmp_path / "store")
+    before = _digest(tmp_path / "store")
+    sessions = tmp_path / "tool-sessions.txt"
+    sessions.write_bytes(body.encode())
+    result = CliRunner().invoke(cli, ["label-origins", "--storage", str(tmp_path / "store"),
+                                      "--program-sessions", str(sessions), "--apply"])
+    assert result.exit_code == 2 and "refusing" in result.output
+    assert _digest(tmp_path / "store") == before
 
 
 def test_program_sessions_file_must_exist(tmp_path: Path) -> None:
