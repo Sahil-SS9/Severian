@@ -728,17 +728,20 @@ def detect_contradictions(
     return [(verdict.memory_a_id, verdict.memory_b_id, verdict.overlap) for verdict in classified.contradictions]
 
 
-# A saved conversation message (``user: ...`` / ``assistant: ...`` lines, behind an optional date label), a tool's
-# turn (``delegated task: ...``), or a message imported from the old memory system (``[USER]``, ``[ASSISTANT]``).
+# A saved conversation message (``user: ...`` / ``assistant: ...`` lines, behind optional bracket labels, e.g. a date),
+# a tool's turn (``delegated task: ...``), or a message imported from the old memory system (``[USER]``,
+# ``[ASSISTANT]``, ``[conversation]``, possibly behind ``user message N:``). Matched only as the text's leading prefix:
+# a tag inside a claim ("... for [USER]") does not make it a record of what was said (audit F13).
 _SAVED_MESSAGE = re.compile(
-    r"(?m)^(?:\[[^\]\n]{1,80}\][ \t]*)*(?:user|assistant|delegated task|delegated result):[ \t]"
-    r"|\[(?:USER|ASSISTANT)\]|\[conversation\]"
+    r"^(?:\[[^\]\n]{1,80}\][ \t]*)*(?:user message \d+:[ \t]*)?"
+    r"(?:(?:user|assistant|delegated task|delegated result):[ \t]|\[(?:USER|ASSISTANT)\]|\[conversation\])"
 )
 
 
-def is_saved_message(content: str) -> bool:
-    """True when the memory is a copy of a conversation message (what was said), not a claim distilled from one."""
-    return _SAVED_MESSAGE.search(content) is not None
+def is_saved_message(memory: Memory) -> bool:
+    """True when the memory is a copy of a conversation message (what was said), not a claim distilled from one:
+    a message unit by its kind, anything else by a recognised leading prefix."""
+    return memory.kind == MESSAGE_UNIT_KIND or _SAVED_MESSAGE.match(memory.content) is not None
 
 
 def triage(
@@ -756,7 +759,7 @@ def triage(
     """
     tokens = _tokens_cached([m.content for m in memories])
     proper_by_index = [proper_tokens(m.content) for m in memories]
-    saved = [is_saved_message(m.content) for m in memories]
+    saved = [is_saved_message(m) for m in memories]
     verdicts = Triage()
     # 0.6.2: statements are read lazily, only for memories in a value-bearing pair.
     statements_by_index: dict[int, tuple[Statement, ...]] = {}
@@ -795,11 +798,11 @@ def triage(
             # same message saved twice or with a little more). What the message claims is still checked, through
             # the facts drawn from it, which are not saved messages.
             kind = COMPATIBLE
-        if kind == CONTRADICT and not set(memories[a_idx].source_observation_ids).isdisjoint(
-            memories[b_idx].source_observation_ids
-        ):
+        a_sources, b_sources = memories[a_idx].source_observation_ids, memories[b_idx].source_observation_ids
+        if kind == CONTRADICT and len(set(a_sources)) == 1 and set(a_sources) == set(b_sources):
             # 0.6.10: facts derived from one message ("repos A and B", "close items 1 and 2") were said together,
-            # so they are true together. A later message can still contradict either of them.
+            # so they are true together. A later message can still contradict either of them. Only facts drawn from
+            # exactly that one message: a fact with evidence of its own besides it is still checked (audit F13).
             kind = COMPATIBLE
         if kind == CONTRADICT:
             # A value-bearing difference is a contradiction only when one value changes inside ONE

@@ -359,6 +359,34 @@ def test_two_plain_facts_still_contradict() -> None:
     assert [v for v in triage(facts).verdicts if v.kind == CONTRADICT]
 
 
+@pytest.mark.parametrize(
+    ("a_sources", "b_sources", "suffix"),
+    [
+        (("o1", "shared"), ("o2", "shared"), ""),  # each has its own evidence besides a shared source
+        (("o1",), ("o2",), " for [USER]"),  # a [USER] tag inside the text does not make a claim a saved message
+        (("o1",), ("o2",), " (see the [conversation] note)"),
+    ],
+)
+def test_facts_with_their_own_evidence_still_contradict(a_sources, b_sources, suffix) -> None:  # type: ignore[no-untyped-def]
+    """Audit F13: the one-message exception is only for facts drawn from exactly the same single message, and a
+    saved message is recognised from its kind or a full leading prefix, never from a tag anywhere in the text."""
+    from severian.application.dreaming import CONTRADICT, triage
+
+    facts = [_derived(f"the office address is 10 downing street{suffix}", *a_sources, kind="fact"),
+             _derived(f"the office address is 20 downing street{suffix}", *b_sources, kind="fact")]
+    assert [v for v in triage(facts).verdicts if v.kind == CONTRADICT]
+
+
+def test_a_message_unit_is_a_saved_message_by_its_kind() -> None:
+    """A message unit is a copy of one message whatever its text looks like, so it contradicts nothing."""
+    from severian.application.dreaming import CONTRADICT, triage
+    from severian.application.message_units import MESSAGE_UNIT_KIND
+
+    units = [_derived("the office address is 10 downing street", "o1", kind=MESSAGE_UNIT_KIND),
+             _derived("the office address is 20 downing street", "o2", kind=MESSAGE_UNIT_KIND)]
+    assert not [v for v in triage(units).verdicts if v.kind == CONTRADICT]
+
+
 def test_a_saved_message_never_contradicts_a_fact_but_its_own_fact_still_does() -> None:
     """A message is checked through the fact drawn from it, never as a claim of its own."""
     from severian.application.dreaming import CONTRADICT, triage
