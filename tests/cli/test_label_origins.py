@@ -296,6 +296,31 @@ def test_program_sessions_are_scoped_to_their_profile(tmp_path: Path) -> None:
         repo.close()
 
 
+def test_a_revised_memory_is_never_corrected_from_its_source(tmp_path: Path) -> None:
+    """Audit N02: a memory someone revised by hand holds their words now, not the tool's: following the source turn
+    must not hide it. The turn itself is still corrected; an unrevised fact from the same turn still follows it."""
+    repo = _bare_store(tmp_path / "store")
+    turn, fact = _person_turn(repo, SCOPE, TOOL_SESSION)
+    sibling = Memory(scope=SCOPE, kind="fact", content="The tool asked for JSON.", source_observation_ids=[turn],
+                     model_id="m", prompt_version="v", confidence=1.0, origin="person")
+    repo.add_memory(sibling)
+    edited = repo.revise_memory(SCOPE, fact, content="I never asked for that.", model_id="manual",
+                                prompt_version="edit")
+    assert edited.revision_of_id == fact and edited.origin == "person"
+    repo.close()
+    sessions = tmp_path / "tool-sessions.txt"
+    sessions.write_text(f"kensei\tdefault\t{TOOL_SESSION}\n")
+    code, body = _run("--storage", str(tmp_path / "store"), "--program-sessions", str(sessions), "--apply")
+    assert code == 0 and body["corrected"] == {"observations": 1, "memories": 1}, body
+    repo = SQLiteRepository(tmp_path / "store" / "severian.db")
+    try:
+        assert repo.get_observation(SCOPE, turn).origin == "program"
+        assert repo.get_memory(SCOPE, sibling.id).origin == "program"
+        assert repo.get_memory(SCOPE, edited.id).origin == "person"
+    finally:
+        repo.close()
+
+
 def test_an_interrupted_correction_finishes_on_the_next_run(tmp_path: Path) -> None:
     """Audit F01: a run stopped after the observation batch left the turn ``program`` and its fact ``person``; the
     next run must still correct the fact, from the turn's label as it is now."""

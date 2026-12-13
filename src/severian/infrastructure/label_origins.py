@@ -115,10 +115,11 @@ def plan_scope(
             judged = legacy_memory_origin(memory, [origin_of(i) for i in memory.source_observation_ids])
             if judged != origin:
                 plan.label_memories[memory.id] = origin = judged
-        elif origin in _CORRECTABLE_MEMORY:
+        elif origin in _CORRECTABLE_MEMORY and memory.revision_of_id is None:
             # Audits F01/F02: judged from its sources' labels as they are NOW (corrected by this run or an earlier,
             # interrupted one), so a correction always completes; an assistant's line in a program's run goes too.
-            # Only ever towards ``program``: nothing here moves a row back into search.
+            # Only ever towards ``program``: nothing here moves a row back into search. A revision is left alone
+            # (audit N02): someone rewrote it, so its words are no longer just what its source turn said.
             judged = legacy_memory_origin(memory, [origin_of(i) for i in memory.source_observation_ids])
             if judged == PROGRAM:
                 plan.correct_memories[memory.id] = origin = judged
