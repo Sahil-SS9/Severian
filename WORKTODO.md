@@ -568,4 +568,3 @@ change, not done here. The release-gate on/off benchmark runs with the version-b
   say "remind me" / "next time I" / "whenever I" all mean "tell me again". Backfilled, the rules would give 1,190
   memories a trigger, nearly all from pasted reports and bot replies. Evidence:
   `~/docs/severian-programme/evidence/feature-tests-2026-12/RESULTS.md`.
-
