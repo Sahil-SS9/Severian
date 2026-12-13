@@ -202,10 +202,12 @@ class _FakeRepository:
         memories: Mapping[str, str],
         replace: Iterable[str] = ("",),
         action: str = "origin.label",
+        reasons: Mapping[str, str] | None = None,
     ) -> dict[str, int]:
-        if action not in {"origin.label", "origin.correct"}:
+        if action not in {"origin.label", "origin.correct", "origin.revert"}:
             raise ValueError("not an origin action")
-        if any(value not in ORIGINS for value in [*observations.values(), *memories.values()]):
+        allowed = ORIGINS | {""} if action == "origin.revert" else ORIGINS
+        if any(value not in allowed for value in [*observations.values(), *memories.values()]):
             raise ValueError("not an origin")
         counts = {"observations": 0, "memories": 0}
         for store, labels, name in ((self._observations, observations, "observations"),

@@ -1864,8 +1864,12 @@ def test_label_origins_fills_only_unlabelled_rows_and_audits_once(backend: Any) 
     after = (backend.get_observation(scope, old.id).model_dump(exclude={"origin"}),
              backend.get_memory(scope, memory.id).model_dump(exclude={"origin"}))
     assert after == before  # nothing else about the rows changes
-    assert [(a.action, a.metadata) for a in backend.list_audit(scope) if a.action == "origin.label"] == [
-        ("origin.label", {"observations": 1, "memories": 1})]
+    labels = [(a.action, a.metadata) for a in backend.list_audit(scope) if a.action == "origin.label"]
+    assert labels == [("origin.label", {
+        "observations": 1, "memories": 1,
+        "changes": [{"type": "observation", "id": old.id, "from": "", "to": "person", "reason": ""},
+                    {"type": "memory", "id": memory.id, "from": "", "to": "assistant", "reason": ""}],
+    })]  # audit F04: which rows, from what, to what
     assert backend.label_origins(scope, observations={old.id: "tool"}, memories={memory.id: "tool"}) == {
         "observations": 0, "memories": 0}  # a second run changes nothing
     assert len([a for a in backend.list_audit(scope) if a.action == "origin.label"]) == 1
@@ -1910,6 +1914,43 @@ def test_label_origins_refines_unknown_and_corrects_only_what_it_is_told(backend
     assert actions == ["origin.label", "origin.correct"]
     with pytest.raises(ValueError):
         backend.label_origins(scope, observations={}, memories={}, action="origin.rewrite")
+
+
+def test_a_correction_records_each_row_and_can_be_reverted_exactly(backend: Any) -> None:
+    """Audit F04: a correction's audit row names every row it changed, the label before and after, and the evidence;
+    ``origin.revert`` puts a row back only while it still holds what the correction wrote, and is audited too."""
+    scope = _unique_scope()
+    backend.create_collection(Collection(id=scope.collection_id, tenant_id=scope.tenant_id, name="c"))
+    turn, _job = backend.add_observation_and_enqueue(Observation(scope=scope, content="user: t", origin="person"))
+    fact = backend.add_memory(Memory(scope=scope, kind="fact", content="t", source_observation_ids=[turn.id],
+                                     model_id="m", prompt_version="v", confidence=1.0, origin="person"))
+    other = backend.add_memory(Memory(scope=scope, kind="fact", content="u", source_observation_ids=[turn.id],
+                                      model_id="m", prompt_version="v", confidence=1.0, origin="person"))
+    backend.label_origins(scope, observations={turn.id: "program"}, memories={fact.id: "program", other.id: "program"},
+                          replace=("person",), action="origin.correct",
+                          reasons={turn.id: "tool session default/s1", fact.id: "sources", other.id: "sources"})
+    (audit,) = [a for a in backend.list_audit(scope) if a.action == "origin.correct"]
+    assert audit.metadata["changes"] == [
+        {"type": "observation", "id": turn.id, "from": "person", "to": "program", "reason": "tool session default/s1"},
+        {"type": "memory", "id": fact.id, "from": "person", "to": "program", "reason": "sources"},
+        {"type": "memory", "id": other.id, "from": "person", "to": "program", "reason": "sources"},
+    ]
+    backend.label_origins(scope, observations={}, memories={other.id: "mixed"}, replace=("program",),
+                          action="origin.correct")  # changed again since: a revert must leave it
+    reverted = backend.label_origins(scope, observations={turn.id: "person"},
+                                     memories={fact.id: "person", other.id: "person"}, replace=("program",),
+                                     action="origin.revert", reasons={turn.id: f"revert {audit.id}"})
+    assert reverted == {"observations": 1, "memories": 1}
+    assert (backend.get_observation(scope, turn.id).origin, backend.get_memory(scope, fact.id).origin,
+            backend.get_memory(scope, other.id).origin) == ("person", "person", "mixed")
+    (undo,) = [a for a in backend.list_audit(scope) if a.action == "origin.revert"]
+    assert [c["id"] for c in undo.metadata["changes"]] == [turn.id, fact.id]
+    unlabelled, _job = backend.add_observation_and_enqueue(Observation(scope=scope, content="v"))
+    backend.label_origins(scope, observations={unlabelled.id: "person"}, memories={})
+    assert backend.label_origins(scope, observations={unlabelled.id: ""}, memories={}, replace=("person",),
+                                 action="origin.revert") == {"observations": 1, "memories": 0}  # back to unlabelled
+    with pytest.raises(ValueError):  # only a revert may write the empty label
+        backend.label_origins(scope, observations={unlabelled.id: ""}, memories={}, replace=("",))
 
 
 def test_annotate_memories_fills_only_empty_fields_of_active_memories(backend: Any) -> None:

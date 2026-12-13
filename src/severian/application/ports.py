@@ -360,16 +360,20 @@ class ScopedCanonicalPort(Protocol):
         memories: Mapping[str, str],
         replace: Iterable[str] = ("",),
         action: str = "origin.label",
+        reasons: Mapping[str, str] | None = None,
     ) -> dict[str, int]:
         """Set ``origin`` on rows of this scope whose current label is in ``replace``; return how many changed.
 
         By default (``replace`` = unlabelled only) a labelled row is never relabelled, so a repeated or overlapping
         run changes nothing. ``replace`` may add ``unknown`` (a later run refines what an earlier one could not judge)
-        or, for a correction backed by evidence, a judged label; ``action`` is ``origin.label`` or ``origin.correct``.
-        Only the ``origin`` field is written. Ids from another scope match nothing. Every value must be one of
-        ``ORIGINS`` and the action one of the two (``ValueError`` otherwise, before anything is written). One
-        transaction; when anything changed, one audit row with the counts lands in it. No outbox event: the indexes are
-        brought in line by the caller (``severian label-origins``), which owns the order of the two steps.
+        or, for a correction backed by evidence, a judged label. ``action`` is ``origin.label``, ``origin.correct`` or
+        ``origin.revert`` (puts back what an earlier audit row recorded; the only action that may write the empty
+        label). Only the ``origin`` field is written. Ids from another scope match nothing. Every value must be one of
+        ``ORIGINS`` (``ValueError`` otherwise, before anything is written). One transaction; when anything changed, one
+        audit row lands in it with the counts and ``changes``: every row changed, as ``type``, ``id``, ``from``, ``to``
+        and ``reason`` (from ``reasons``, keyed by row id; empty when not given), so each change can be reversed on its
+        own (audit F04). No outbox event: the indexes are brought in line by the caller (``severian label-origins``),
+        which owns the order of the two steps.
         """
         ...
     def annotate_memories(

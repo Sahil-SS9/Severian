@@ -327,6 +327,38 @@ def test_the_assistants_lines_in_a_tools_session_become_a_programs(tmp_path: Pat
         repo.close()
 
 
+def test_a_correction_can_be_reverted_from_its_audit_row(tmp_path: Path) -> None:
+    """Audit F04: each correction's audit row says why (the tool session), and ``--revert AUDIT_ID`` puts back exactly
+    the rows it changed: a dry run first, then ``--apply``; a second revert changes nothing; an unknown id refuses."""
+    ids = _labelled_store(tmp_path / "store")
+    sessions = tmp_path / "tool-sessions.txt"
+    sessions.write_text(f"default\t{TOOL_SESSION}\n")
+    code, body = _run("--storage", str(tmp_path / "store"), "--program-sessions", str(sessions), "--apply")
+    assert code == 0 and body["corrected"] == {"observations": 1, "memories": 1}
+    repo = SQLiteRepository(tmp_path / "store" / "severian.db")
+    try:
+        (audit,) = [a for a in repo.list_audit(SCOPE) if a.action == "origin.correct"]
+    finally:
+        repo.close()
+    reasons = {c["type"]: c["reason"] for c in audit.metadata["changes"]}
+    assert reasons == {"observation": f"tool session default/{TOOL_SESSION}", "memory": "its sources are a program's"}
+    assert body["audits"] == sorted(body["audits"]) and audit.id in body["audits"]
+    before = _digest(tmp_path / "store")
+    (tmp_path / "scratch").mkdir()
+    code, dry = _run("--storage", str(tmp_path / "store"), "--revert", audit.id, "--scratch", str(tmp_path / "scratch"))
+    assert code == 0 and dry["mode"] == "dry-run" and dry["to_revert"] == {"observations": 1, "memories": 1}
+    assert _digest(tmp_path / "store") == before
+    code, done = _run("--storage", str(tmp_path / "store"), "--revert", audit.id, "--apply")
+    assert code == 0 and done["reverted"] == {"observations": 1, "memories": 1} and done["skipped"] == 0
+    observations, memories, actions = _origins(tmp_path / "store", ids)
+    assert observations["tool prompt"] == "person" and memories["tool prompt"] == "person"
+    assert actions[-1] == "origin.revert"
+    code, again = _run("--storage", str(tmp_path / "store"), "--revert", audit.id, "--apply")
+    assert code == 0 and again["reverted"] == {"observations": 0, "memories": 0} and again["skipped"] == 2
+    assert _run("--storage", str(tmp_path / "store"), "--revert", "no-such-audit")[0] == 2
+    assert _run("--storage", str(tmp_path / "store"), "--revert", audit.id, "--program-sessions", str(sessions))[0] == 2
+
+
 @pytest.mark.parametrize(
     "body",
     [

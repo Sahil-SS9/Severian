@@ -44,7 +44,6 @@ from severian.application.purge import (
 from severian.domain.errors import ConflictError, NotFoundError
 from severian.domain.models import (
     ERASED,
-    ORIGINS,
     SINGLE_VALUED_PREDICATES,
     AuditEvent,
     Collection,
@@ -60,6 +59,7 @@ from severian.domain.models import (
     revision_lineage,
     source_identity,
 )
+from severian.infrastructure.origin_labels import checked_origin_request, origin_change
 from severian.infrastructure.snapshot import validate_snapshot
 from severian.infrastructure.task_notes import TaskNoteStore
 
@@ -166,7 +166,6 @@ VALUES (:tenant_id, :profile_id, :collection_id, :agent_id, :session_id, :memory
 _SOURCE_WRITE_ATTEMPTS = 3
 
 
-_ORIGIN_ACTIONS = frozenset({"origin.label", "origin.correct"})
 
 class StatementDeadline:
     """Stop one SQLite statement when a recall's deadline passes (R-9).
@@ -1479,36 +1478,35 @@ class SQLiteRepository(TaskNoteStore):
         memories: Mapping[str, str],
         replace: Iterable[str] = ("",),
         action: str = "origin.label",
+        reasons: Mapping[str, str] | None = None,
     ) -> dict[str, int]:
         """Set ``origin`` on rows of this scope whose label is in ``replace`` (see the port)."""
         self._require_scope(scope)
-        if action not in _ORIGIN_ACTIONS:
-            raise ValueError(f"not an origin action: {action!r}")
-        replaceable = {"" if value is None else str(value) for value in replace}
-        wanted = {"observation": dict(observations), "memory": dict(memories)}
-        for labels in wanted.values():
-            for value in labels.values():
-                if value not in ORIGINS:
-                    raise ValueError(f"not an origin: {value!r}")
+        wanted, replaceable = checked_origin_request(observations, memories, replace, action)
+        why = dict(reasons or {})
         counts = {"observations": 0, "memories": 0}
+        changes: list[dict[str, str]] = []
         with self.engine.begin() as connection:
             for record_type, labels in wanted.items():
                 for record_id, value in labels.items():
+                    where = (records.c.record_type == record_type, records.c.id == record_id,
+                             *self._scope_predicates(scope))
+                    before = connection.execute(
+                        select(func.coalesce(func.json_extract(records.c.payload, "$.origin"), "")).where(*where)
+                    ).scalar_one_or_none()
+                    if before is None or before not in replaceable:
+                        continue
                     result = connection.execute(
                         update(records)
-                        .where(
-                            records.c.record_type == record_type,
-                            records.c.id == record_id,
-                            *self._scope_predicates(scope),
-                            func.coalesce(func.json_extract(records.c.payload, "$.origin"), "").in_(
-                                sorted(replaceable)
-                            ),
-                        )
+                        .where(*where, func.coalesce(func.json_extract(records.c.payload, "$.origin"), "") == before)
                         .values(payload=func.json_set(records.c.payload, "$.origin", value))
                     )
-                    counts[f"{record_type}s" if record_type == "observation" else "memories"] += result.rowcount
-            if counts["observations"] or counts["memories"]:
-                self._insert_audit_in_transaction(connection, scope, action, scope.collection_id, dict(counts))
+                    if result.rowcount:
+                        counts[f"{record_type}s" if record_type == "observation" else "memories"] += result.rowcount
+                        changes.append(origin_change(record_type, record_id, before, value, why))
+            if changes:
+                self._insert_audit_in_transaction(connection, scope, action, scope.collection_id,
+                                                  {**counts, "changes": changes})
         return counts
 
     def annotate_memories(
