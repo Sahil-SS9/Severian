@@ -1986,6 +1986,12 @@ def test_annotate_memories_fills_only_empty_fields_of_active_memories(backend: A
     again = backend.annotate_memories(scope, triggers={plain.id: {"keywords": ["other"]}},
                                       event_times={plain.id: span})
     assert again == {"triggers": 0, "event_times": 0}
+    # Audit F19: an end date already set is never overwritten, even with no start date beside it.
+    ends = memory("it ended on 4 May", occurred_until=datetime(2026, 5, 4, tzinfo=UTC))
+    assert backend.annotate_memories(scope, triggers={}, event_times={ends.id: (datetime(2026, 4, 21, tzinfo=UTC),
+                                                                                None)})["event_times"] == 0
+    kept = backend.get_memory(scope, ends.id)
+    assert (kept.occurred_at, kept.occurred_until) == (None, datetime(2026, 5, 4, tzinfo=UTC))
     other = _unique_scope()
     assert backend.annotate_memories(other, triggers={plain.id: trigger}, event_times={}) == {
         "triggers": 0, "event_times": 0}

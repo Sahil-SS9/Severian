@@ -62,7 +62,7 @@ def plan_scope(
             found = extract_trigger(text)
             if found is not None:
                 planned_triggers[memory.id] = found.model_dump(mode="json")
-        if event_time and memory.occurred_at is None:
+        if event_time and memory.occurred_at is None and memory.occurred_until is None:  # audit F19: never overwrite
             first = next((said[i] for i in memory.source_observation_ids if i in said), memory.created_at)
             span = extract_event_span(text, first)
             if span is not None:

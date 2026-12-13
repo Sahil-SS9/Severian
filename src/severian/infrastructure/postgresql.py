@@ -1669,7 +1669,8 @@ class PostgreSQLBackend(TaskNoteStore):
                 change = {"occurred_at": at.isoformat(), "occurred_until": until.isoformat() if until else None}
                 result = connection.execute(
                     update(records)
-                    .where(records.c.id == memory_id, *active, records.c.payload["occurred_at"].astext.is_(None))
+                    .where(records.c.id == memory_id, *active, records.c.payload["occurred_at"].astext.is_(None),
+                           records.c.payload["occurred_until"].astext.is_(None))
                     .values(payload=records.c.payload.op("||")(literal(change, type_=JSONB)))
                 )
                 counts["event_times"] += result.rowcount

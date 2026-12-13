@@ -1538,7 +1538,8 @@ class SQLiteRepository(TaskNoteStore):
                 result = connection.execute(
                     update(records)
                     .where(records.c.id == memory_id, *active,
-                           func.json_extract(records.c.payload, "$.occurred_at").is_(None))
+                           func.json_extract(records.c.payload, "$.occurred_at").is_(None),
+                           func.json_extract(records.c.payload, "$.occurred_until").is_(None))
                     .values(payload=func.json_set(records.c.payload, "$.occurred_at", at.isoformat(),
                                                   "$.occurred_until", until.isoformat() if until else None))
                 )
