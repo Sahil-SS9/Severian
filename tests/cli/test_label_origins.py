@@ -300,6 +300,33 @@ def test_an_interrupted_correction_finishes_on_the_next_run(tmp_path: Path) -> N
     assert again["corrected"] == {"observations": 0, "memories": 0}
 
 
+def test_the_assistants_lines_in_a_tools_session_become_a_programs(tmp_path: Path) -> None:
+    """Audit F02: in a program's run the assistant's reply is part of that run (``unit_origin``), so a corrected
+    tool turn's assistant message unit leaves search too; a person's session keeps its assistant unit."""
+    from severian.application.message_units import MESSAGE_UNIT_KIND
+
+    repo = _bare_store(tmp_path / "store")
+    units = {}
+    for name, session in (("tool", TOOL_SESSION), ("person", "20261201_080000_hu")):
+        observation, _ = _person_turn(repo, SCOPE, session, said=f"I wrote the {name} turn.")
+        unit = Memory(scope=SCOPE, kind=MESSAGE_UNIT_KIND, content=f"assistant message 2: Noted for the {name} turn.",
+                      origin="assistant", source_observation_ids=[observation], model_id="m", prompt_version="v",
+                      confidence=1.0)
+        repo.add_memory(unit)
+        units[name] = unit.id
+    repo.close()
+    sessions = tmp_path / "tool-sessions.txt"
+    sessions.write_text(f"default\t{TOOL_SESSION}\n")
+    code, body = _run("--storage", str(tmp_path / "store"), "--program-sessions", str(sessions), "--apply")
+    assert code == 0 and body["corrected"] == {"observations": 1, "memories": 2}, body
+    repo = SQLiteRepository(tmp_path / "store" / "severian.db")
+    try:
+        assert repo.get_memory(SCOPE, units["tool"]).origin == "program"
+        assert repo.get_memory(SCOPE, units["person"]).origin == "assistant"
+    finally:
+        repo.close()
+
+
 @pytest.mark.parametrize(
     "body",
     [

@@ -22,7 +22,7 @@ from sqlalchemy.exc import OperationalError
 
 from severian.application.origins import legacy_memory_origin, legacy_observation_origin
 from severian.domain.errors import NotFoundError
-from severian.domain.models import PERSON, PROGRAM, UNKNOWN_ORIGIN, Scope, normalize_origin
+from severian.domain.models import ASSISTANT, PERSON, PROGRAM, UNKNOWN_ORIGIN, Scope, normalize_origin
 from severian.infrastructure.backfill_memory_sources import NoStore, writable_repository
 from severian.infrastructure.doctor import PrivateCopyError, default_scratch, readable_files
 from severian.infrastructure.postgresql import PostgreSQLBackend
@@ -39,7 +39,7 @@ BATCH_ROWS = 1000
 _REFINABLE = ("", UNKNOWN_ORIGIN)
 
 #: Memory labels a correction may move to ``program`` when the memory's sources make it a program's.
-_CORRECTABLE_MEMORY = (PERSON,)
+_CORRECTABLE_MEMORY = (PERSON, ASSISTANT)
 
 _SCOPES = sa_text(
     "SELECT DISTINCT tenant_id, profile_id, collection_id, agent_id, session_id FROM records "
