@@ -62,7 +62,16 @@ from severian.application.truthresolution import truth_resolution_enabled
 from severian.application.userfacts import FACT_KIND, FACTS_JOB, user_facts_enabled, user_text
 from severian.application.visibility import program_hidden
 from severian.domain.errors import ConflictError, NotFoundError
-from severian.domain.models import ERASED, Memory, Observation, Scope, TaskNote, TruthState
+from severian.domain.models import (
+    ERASED,
+    PROGRAM,
+    Memory,
+    Observation,
+    Scope,
+    TaskNote,
+    TruthState,
+    normalize_origin,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -246,16 +255,19 @@ class MemoryService:
         """Save one piece of evidence. ``origin`` (M-1) is who wrote it, declared by the caller: person, assistant,
         tool or program; anything else, or nothing, is stored as unknown. ``source`` never sets it."""
         result = self._ingestion.ingest(
-            scope, content, dict(source or {}), also_queue=self._fact_jobs(), origin=origin
+            scope, content, dict(source or {}), also_queue=self._fact_jobs(origin), origin=origin
         )
         return ObservationView.from_result(result)
 
-    def _fact_jobs(self) -> tuple[str, ...]:
+    def _fact_jobs(self, origin: str | None = None) -> tuple[str, ...]:
         """Extra job kinds for a saved turn: the background fact job while SEVERIAN_USER_FACTS is on.
 
         Queued in the same transaction as the turn (and as a correction's revision), so a turn can
-        never be saved without its fact job; if that write fails, the save fails as a whole.
+        never be saved without its fact job; if that write fails, the save fails as a whole. A program's
+        turn holds that program's prompts, not the user's words, so it gets none (audit F17).
         """
+        if normalize_origin(origin or "") == PROGRAM:
+            return ()
         return (FACTS_JOB,) if self._user_facts else ()
 
     def correct_memory(

@@ -33,7 +33,7 @@ from severian.application.userfacts import (
     user_text,
 )
 from severian.domain.errors import NotFoundError
-from severian.domain.models import Memory, Observation, Scope
+from severian.domain.models import PROGRAM, Memory, Observation, Scope, normalize_origin
 
 # ``DerivationGateway`` lives in application.ports (single source of
 # truth); re-export here so existing imports keep working while
@@ -331,6 +331,8 @@ class DerivationService:
             said = None if observation.superseded_by_id is not None else user_text(
                 observation.content, observation.source
             )
+            if normalize_origin(observation.origin) == PROGRAM:
+                said = None  # audit F17: a program's turn (labelled after its job was queued) never reaches the model
             if said:
                 turns.append((said, observation, time_label(observation.content)))
         if not turns:

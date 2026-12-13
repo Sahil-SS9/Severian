@@ -1352,6 +1352,26 @@ def _facts_for(text: str) -> list[str]:
 # -- 2. same transaction ------------------------------------------------------------------------
 
 
+def test_a_programs_turn_is_never_queued_for_facts_nor_sent_to_the_model(tmp_path, monkeypatch):
+    """Audit F17: a turn saved as a program's (a tool's session, say) holds that program's prompts, not the user's
+    words: no fact job is queued with it, and a job queued before it was labelled never sends it to the model."""
+    fake = FakeExtractor(lambda text: ["The user lives in York."])
+    bundle = make_bundle(tmp_path, monkeypatch, on=True, extractor=fake)
+    source = {"session_id": "tool1", "turn": 1, "platform": "cli", "timestamp": "2023-05-20T10:00:00+00:00"}
+    bundle.service.ingest_observation(SCOPE, content=f"{LABEL} user: I moved to York\nassistant: ok", source=source,
+                                      origin="program")
+    assert fact_jobs(bundle) == []
+    say(bundle, ("I moved to Leeds", "ok"))  # a person's turn, queued as before
+    person = next(o for o in bundle.repository.list_observations(SCOPE) if "Leeds" in o.content)
+    bundle.repository.label_origins(SCOPE, observations={person.id: "program"}, memories={},
+                                    replace=("", "unknown", "person"),
+                                    action="origin.correct")  # relabelled after its job was queued
+    drain(bundle)
+    extract(bundle)
+    assert fake.calls == [] and facts(bundle) == []
+    bundle.close()
+
+
 def test_switched_on_save_queues_the_fact_job_with_the_turn(tmp_path, monkeypatch):
     bundle = make_bundle(tmp_path, monkeypatch, on=True)
     say(bundle, ("I moved to Leeds last month.", "Nice."))
