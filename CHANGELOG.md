@@ -5,6 +5,8 @@ variables; see the Configuration table in the [README](README.md).
 
 ## [Unreleased]
 
+## [0.6.11] - 2026-12-15
+
 ### Security
 - **A call that carries an API key no longer follows a redirect.** The fact extractor's health check and fact
   submission (`SEVERIAN_FACTS_URL`, and each `key_file` entry of `SEVERIAN_FACTS_URLS`) and the truth-resolution model
