@@ -226,6 +226,43 @@ def test_no_trim_while_a_call_holds_the_slot_or_a_call_is_queued() -> None:
     queued.join(timeout=5)
 
 
+def test_a_waiter_already_queued_ahead_blocks_the_trim_even_when_the_slot_is_free() -> None:
+    """The window just after a release: nothing holds the slot, but a call is first in line and has not woken yet.
+
+    Built directly, not raced, so it fails every time the 'nobody is queued' check is missing: the lock is free and one
+    ticket is already queued ahead. The trim must neither run nor take the slot from the waiter.
+    """
+    gpu = _FakeGpu()
+    gpu.cached_mib = 1500.0
+    clock = _Clock()
+    guard = _guard(gpu, clock)
+    clock.now += 6.0
+    lock = guard._lock
+    with lock._condition:
+        lock._queue.append(object())  # a call waiting for its turn; the slot itself is free
+        assert not lock._held
+    guard.maybe_idle_trim()
+    assert gpu.events == []
+    assert not lock._held, "the trim must not take the slot from the call that is first in line"
+    with lock._condition:
+        lock._queue.clear()
+    guard.maybe_idle_trim()  # with nobody waiting, the same state trims
+    assert gpu.events == ["idle"]
+
+
+def test_the_lock_hands_out_the_free_slot_only_when_nobody_is_queued() -> None:
+    lock = sidecar_guard._FairLock()
+    with lock._condition:
+        lock._queue.append(object())
+    assert lock.try_acquire() is False and not lock._held
+    with lock._condition:
+        lock._queue.clear()
+    assert lock.try_acquire() is True and lock._held
+    assert lock.try_acquire() is False  # now it is held
+    lock.release()
+    assert lock.try_acquire() is True
+
+
 def test_the_idle_time_is_rechecked_under_the_lock() -> None:
     # The pre-lock read sees 6s of quiet; by the time the slot is taken a model call has completed, so the
     # recheck under the same lock sees 0.1s and refuses.
