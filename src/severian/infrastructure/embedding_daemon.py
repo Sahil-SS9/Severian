@@ -128,6 +128,10 @@ class EmbeddingSocketDaemon:
             try:
                 connection, _ = self._server.accept()
             except TimeoutError:
+                # R-1 idle trim: the accept timeout is the daemon's only idle signal. The guard decides whether
+                # the sidecar has been quiet long enough for one release attempt; it never raises into this loop.
+                if self._guard is not None:
+                    self._guard.maybe_idle_trim()
                 continue
             except OSError:
                 if not self._running:

@@ -19,6 +19,15 @@ variables; see the Configuration table in the [README](README.md).
   `SEVERIAN_FACTS_URLS` list does not move on to its next member for it: a redirect is a wrong address that will not
   heal itself. Reported in the review of the 0.6.10 catalogue entry.
 
+### Added
+- **An idle sidecar can release its cached GPU memory, opt-in.** `SEVERIAN_SIDECAR_IDLE_TRIM_MIB` (MiB) asks the shared
+  embedding sidecar to give back cached memory once it goes quiet. It works only alongside `SEVERIAN_SIDECAR_GPU_MIB`
+  (a trim switch without a ceiling is refused with a warning, never silently ignored), and the ceiling guard is
+  unchanged by it. After the sidecar has been quiet for five seconds — no completed model call — at most one release
+  attempt runs per idle period: it takes the model slot only when free and nobody is queued, rechecks the quiet time
+  under that slot, and releases when the process is above the threshold. The release is an `empty_cache` only, never a
+  garbage collection. Nothing about requests is logged. Unset (the default), the daemon behaves exactly as before.
+
 ## [0.6.10] - 2026-12-13
 
 ### Fixed
