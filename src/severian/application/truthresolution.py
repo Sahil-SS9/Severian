@@ -35,6 +35,7 @@ from severian.application.factslots import (
     read_fact,
     user_words,
 )
+from severian.application.noredirect import open_without_redirects
 from severian.application.userfacts import FACT_KIND
 from severian.application.visibility import program_written
 from severian.domain.errors import NotFoundError
@@ -212,7 +213,8 @@ class ResolutionModel:
         self._model = model
         self._timeout = timeout
         self._api_key = api_key
-        self._opener = opener if opener is not None else urllib.request.urlopen
+        # The call carries the optional API key, so it may not follow a redirect to another origin.
+        self._opener = opener if opener is not None else open_without_redirects
         self.calls = 0
         self.failures = 0
 

@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from severian.application.noredirect import open_without_redirects
 from severian.domain.models import ASSISTANT, PERSON, PROGRAM, UNKNOWN_ORIGIN
 
 _log = logging.getLogger(__name__)
@@ -472,7 +473,8 @@ class FactExtractor:
         self._extras: dict[str, Any] = dict(THINKING_OFF) if thinking == "off" else {}  # sent with every call
         self.rejected_extras: list[str] = []  # optional fields the endpoint refused, so the cost is paid once
         self._down_seen = False
-        self._open = opener or urllib.request.urlopen
+        # Both calls below carry the endpoint's API key, so neither may follow a redirect to another origin.
+        self._open = opener or open_without_redirects
         self._sleep = sleep
         self.calls = 0
         self.failures = 0  # failed calls

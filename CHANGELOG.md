@@ -5,6 +5,20 @@ variables; see the Configuration table in the [README](README.md).
 
 ## [Unreleased]
 
+### Security
+- **A call that carries an API key no longer follows a redirect.** The fact extractor's health check and fact
+  submission (`SEVERIAN_FACTS_URL`, and each `key_file` entry of `SEVERIAN_FACTS_URLS`) and the truth-resolution model
+  call (`SEVERIAN_TRUTH_RESOLUTION_API_KEY`) sent `Authorization: Bearer <key>` through urllib's default opener, which
+  follows a `301`, `302`, `303`, `307` or `308` and copies the header to the new target, so a misconfigured or hostile
+  endpoint could have collected the key by redirecting to another origin. These calls now refuse every redirect, to the
+  same origin or another, over any scheme change, and report the redirect's status as an error answer; nothing is sent
+  to the target. The refusal never reads the `Location` header, so a server cannot shape the message. No leak of a real
+  key is known. Only these three calls change, and an endpoint that redirected before must now be configured with its
+  final URL (a `POST` could not follow one usefully before: `301`, `302` and `303` turned it into a body-less `GET`
+  and `307` and `308` were refused). A refused redirect counts as a failed call, not as a server that is away, so a
+  `SEVERIAN_FACTS_URLS` list does not move on to its next member for it: a redirect is a wrong address that will not
+  heal itself. Reported in the review of the 0.6.10 catalogue entry.
+
 ## [0.6.10] - 2026-12-13
 
 ### Fixed
