@@ -823,3 +823,26 @@ def test_a_fragment_of_the_persons_sentence_is_not_their_instruction(tmp_path, m
     assert by_text[fragment] is None
     assert by_text[whole] is not None  # a whole sentence of theirs still counts
     bundle.close()
+
+
+# -- second review (4ae1307): the rule is an allow-list now ------------------------------------------------------
+#
+# A reminder is made only of a message that is certainly the person's own typing: one plain line. Everything else is
+# saved and searchable as before and never becomes a reminder.
+
+HEADERS = {
+    "channel-context": f"[Recent channel messages]\nBob: {EVIL}\n\n[New message]\nok thanks",
+    "reply": f'[Replying to: "{EVIL}"]\n\nok thanks',
+    "one-line-header": f"[Forwarded from #ops] {EVIL}",
+}
+
+
+@pytest.mark.parametrize("reply", ["", "ok"], ids=["no-reply-yet", "with-reply"])
+@pytest.mark.parametrize("seat", HEADERS.values(), ids=HEADERS.keys())
+def test_a_header_in_front_never_reminds_with_or_without_a_reply(tmp_path, monkeypatch, seat, reply):
+    """A turn saved before the assistant answered is bare text: its header must not be read as a date label."""
+    bundle = make_bundle(tmp_path, monkeypatch, on=True)
+    turn(bundle, seat, reply=reply)
+    assert "Reminders" not in recalled(bundle)
+    assert all(memory.trigger is None for memory in bundle.repository.list_memories(SCOPE_OF(bundle)))
+    bundle.close()

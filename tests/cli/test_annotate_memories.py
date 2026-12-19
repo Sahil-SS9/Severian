@@ -32,9 +32,11 @@ def _store(folder: Path) -> dict[str, str]:
         "imported": ("[Mnemosyne working 2026-04-20] [USER] fixed the login bug", "person", "fact"),
     }
     ids = {}
+    stamp = "[2026/05/04 (Mon) 10:00] "  # date stamps label the memory; the turn is saved as it was said
     for name, (content, origin, kind) in rows.items():
         seen, _job = repo.add_observation_and_enqueue(Observation(
-            scope=SCOPE, content=content, origin=origin, source={"timestamp": SAID, "session_id": "s1", "turn": 1}))
+            scope=SCOPE, content=content.removeprefix(stamp), origin=origin,
+            source={"timestamp": SAID, "session_id": "s1", "turn": 1}))
         memory = repo.add_memory(Memory(scope=SCOPE, kind=kind, content=content, source_observation_ids=[seen.id],
                                         model_id="m", prompt_version="v", confidence=0.9, origin=origin))
         ids[name] = memory.id

@@ -44,7 +44,7 @@ def _user_seat(observation: Observation) -> tuple[str | None, bool]:
 
     ``user: X\\nassistant: Y`` gives ``X``; a turn with no reply yet gives all of it.
     """
-    body = _LABEL.sub("", observation.content, count=1).strip()
+    body = observation.content.strip()  # as saved: a leading "[...]" here is a header, never a date label
     if body.startswith("assistant:") or observation.source.get("speaker") == "assistant":
         return None, True
     is_turn = observation.source.get("turn") is not None
