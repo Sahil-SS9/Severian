@@ -202,3 +202,34 @@ def test_bearer_with_any_whitespace_and_any_case_is_masked(
     assert masked == f"Authorization: {word}{sep}{PLACEHOLDER} done"
     assert shapes == ["bearer"]
     assert mask_secrets(masked) == masked
+
+
+# ---- fix round 1, item 2: private-key block with no END line ---------------------------------------------------
+
+_PK_BODY = "\n".join(_body(64, seed) for seed in range(30, 36))
+
+
+@pytest.mark.parametrize("label", ["RSA PRIVATE KEY", "PRIVATE KEY", "OPENSSH PRIVATE KEY", "EC PRIVATE KEY"])
+def test_private_key_without_end_line_is_masked_to_the_end_of_text(
+    label: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(SECRET_MASK_SWITCH, "1")
+    shapes: list[str] = []
+    masked = mask_secrets(f"keep this\n-----BEGIN {label}-----\n{_PK_BODY}", shapes=shapes)
+    assert masked == f"keep this\n{PLACEHOLDER}"
+    assert shapes == ["private-key"]
+    assert mask_secrets(masked) == masked
+
+
+def test_truncated_private_key_masks_only_to_its_own_end_line_when_present(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(SECRET_MASK_SWITCH, "1")
+    block = f"-----BEGIN RSA PRIVATE KEY-----\n{_PK_BODY}\n-----END RSA PRIVATE KEY-----"
+    assert mask_secrets(f"a\n{block}\nb") == f"a\n{PLACEHOLDER}\nb"
+
+
+def test_public_key_block_without_end_is_still_left_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(SECRET_MASK_SWITCH, "1")
+    text = f"-----BEGIN PUBLIC KEY-----\n{_PK_BODY}"
+    assert mask_secrets(text) == text

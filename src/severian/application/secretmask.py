@@ -25,10 +25,10 @@ def secret_masking_enabled(env: Mapping[str, str] | None = None) -> bool:
 
 # High-certainty key shapes only, in one compiled pattern.  More specific shapes come before
 # generic ones at the same position; a private-key block is one match so inner text cannot leak
-# through a shorter pattern.
+# through a shorter pattern.  A block with no END line (truncated paste) is masked to the end of the text.
 _SK_TAIL = r"(?=[A-Za-z0-9_-]*[A-Za-z])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{20,}"
 _MASTER = re.compile(
-    r"(?s:(?P<private_key>-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----))"
+    r"(?s:(?P<private_key>-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)))"
     r"|(?P<jwt>(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-]))"
     r"|(?P<discord>(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{20,30}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,45}(?![A-Za-z0-9_-]))"
     r"|(?i:(?<![A-Za-z])bearer\s+(?P<bearer>[A-Za-z0-9._~+/=-]{16,}))"
