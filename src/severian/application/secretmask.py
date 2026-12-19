@@ -27,6 +27,13 @@ def secret_masking_enabled(env: Mapping[str, str] | None = None) -> bool:
 # generic ones at the same position; a private-key block is one match so inner text cannot leak
 # through a shorter pattern.  A block with no END line (truncated paste) is masked to the end of the text.
 _SK_TAIL = r"(?=[A-Za-z0-9_-]*[A-Za-z])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{20,}"
+
+
+def _tail(minimum: int) -> str:
+    """Token body of at least ``minimum`` characters holding at least one letter and one digit."""
+    return rf"(?=[A-Za-z0-9_-]*[A-Za-z])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{{{minimum},}}"
+
+
 _MASTER = re.compile(
     r"(?s:(?P<private_key>-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)))"
     r"|(?P<jwt>(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-]))"
@@ -44,6 +51,13 @@ _MASTER = re.compile(
     r"|(?P<gitlab>(?<![A-Za-z0-9_-])glpat-[A-Za-z0-9_-]{20,})"
     r"|(?P<npm>(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{20,}(?![A-Za-z0-9_]))"
     r"|(?P<pypi>(?<![A-Za-z0-9_-])pypi-AgEI[A-Za-z0-9_-]{20,})"
+    rf"|(?P<tvly>(?<![A-Za-z0-9_-])tvly-{_tail(30)})"
+    rf"|(?P<nvapi>(?<![A-Za-z0-9_-])nvapi-{_tail(40)})"
+    rf"|(?P<msy>(?<![A-Za-z0-9_-])msy_{_tail(24)})"
+    rf"|(?P<pio>(?<![A-Za-z0-9_-])pio_{_tail(40)})"
+    rf"|(?P<cfut>(?<![A-Za-z0-9_-])cfut_{_tail(32)})"
+    rf"|(?P<cfk>(?<![A-Za-z0-9_-])cfk_{_tail(32)})"
+    rf"|(?P<gocspx>(?<![A-Za-z0-9_-])GOCSPX-{_tail(20)})"
 )
 _LABELS = {
     "private_key": "private-key",
@@ -62,12 +76,20 @@ _LABELS = {
     "gitlab": "gitlab",
     "npm": "npm",
     "pypi": "pypi",
+    "tvly": "tvly",
+    "nvapi": "nvapi",
+    "msy": "msy",
+    "pio": "pio",
+    "cfut": "cfut",
+    "cfk": "cfk",
+    "gocspx": "gocspx",
 }
 
 
 _FAST_MARKERS = (
     "github_pat_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_",
     "AKIA", "AIza", "xox", "hf_", "glpat-", "npm_", "pypi-AgEI",
+    "tvly-", "nvapi-", "msy_", "pio_", "cfut_", "cfk_", "GOCSPX-",
     "eyJ", "PRIVATE KEY",
 )
 _BEARER_PROBE = re.compile(r"(?i)bearer\s")

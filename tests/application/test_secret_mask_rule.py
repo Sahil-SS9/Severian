@@ -233,3 +233,60 @@ def test_public_key_block_without_end_is_still_left_alone(monkeypatch: pytest.Mo
     monkeypatch.setenv(SECRET_MASK_SWITCH, "1")
     text = f"-----BEGIN PUBLIC KEY-----\n{_PK_BODY}"
     assert mask_secrets(text) == text
+
+
+# ---- fix round 1, item 3: prefixed shapes in use on this machine -----------------------------------------------
+
+_NEW_SHAPES = {
+    "tvly": ("tvly-", 53, "-"),
+    "nvapi": ("nvapi-", 64, ""),
+    "msy": ("msy_", 36, ""),
+    "pio": ("pio_", 64, "-_"),
+    "cfut": ("cfut_", 48, ""),
+    "cfk": ("cfk_", 48, ""),
+    "gocspx": ("GOCSPX-", 28, ""),
+}
+
+
+def _new_value(shape: str, seed: int = 40) -> str:
+    prefix, length, _extra = _NEW_SHAPES[shape]
+    return prefix + _body(length, seed)
+
+
+@pytest.mark.parametrize("shape", sorted(_NEW_SHAPES))
+def test_new_prefixed_shape_is_replaced_and_idempotent(shape: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(SECRET_MASK_SWITCH, "1")
+    value = _new_value(shape)
+    shapes: list[str] = []
+    masked = mask_secrets(f"key={value}; next", shapes=shapes)
+    assert masked == f"key={PLACEHOLDER}; next"
+    assert shapes == [shape]
+    assert mask_secrets(masked) == masked
+
+
+@pytest.mark.parametrize("shape", sorted(_NEW_SHAPES))
+def test_new_prefixed_shape_off_is_byte_identical(shape: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(SECRET_MASK_SWITCH, raising=False)
+    text = f"key={_new_value(shape)}; next"
+    assert mask_secrets(text) is text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "tvly-short and nvapi-short and msy_short and pio_short and cfut_short and cfk_short and GOCSPX-short",
+        "the helper pio_state_machine_handler_for_the_pipeline_stage is a name",
+        "variable msy_configuration_object_name_with_underscores",
+        "tvly-search-results-with-a-very-long-descriptive-slug-name",
+        "nvapi-documentation-reference-page-for-the-service",
+        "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ithout-digits",
+        "xcfut_" + "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fH3jL5nP7rT9vX1zB3",
+        "prefix-tvly-" + "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fH3jL5nP7rT9vX",
+        "cfk_" + "0123456789" * 3,
+    ],
+)
+def test_new_prefixed_shapes_do_not_match_lookalikes(text: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(SECRET_MASK_SWITCH, "1")
+    shapes: list[str] = []
+    assert mask_secrets(text, shapes=shapes) == text
+    assert shapes == []
