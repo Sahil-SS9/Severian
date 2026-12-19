@@ -6,15 +6,24 @@ variables; see the Configuration table in the [README](README.md).
 ## [Unreleased]
 
 ### Security
-- **Only a person's own words can become a reminder** (`SEVERIAN_ANTICIPATION`, off by default). A reminder is handed
+- **Only what a person typed can become a reminder** (`SEVERIAN_ANTICIPATION`, off by default). A reminder is handed
   to the agent as "instructions you were given earlier", yet any saved text that read like an instruction for later
   ("next time you use git, ...") could become one: an assistant's reply, a tool's output, a finding, an unlabelled row,
-  and the assistant's half of a person's turn. Only program-written memories were left out. Now a reminder trigger is
-  read from what the person said in a turn labelled `person` and from nothing else, a reminder is shown without the
-  assistant's reply, and a trigger already saved on a memory a person did not write is never due. With the switch
-  off nothing changes. With it on, rows saved before origin labels existed (unlabelled) no longer remind until
-  `severian label-origins --apply` has labelled them, and memories derived while it was on keep their old trigger
-  field (it is ignored unless a person wrote them). No misuse is known; no bot in the maintainer's fleet sets the switch.
+  the assistant's half of a person's turn, a message the person replied to, a channel message in front of theirs, the
+  agent's own correction of a turn, and a memory a model wrote from any of those. Only program-written memories were
+  left out. One rule now decides it (`application/reminderwords.py`), at save time, in `severian annotate-memories
+  --triggers` and again each time a reminder is read:
+  - the turn is labelled `person`, is not a correction, and its user seat does not open with a bracketed header;
+  - the memory is the whole turn, or its text is found word for word in what the person typed;
+  - the reminder shows the person's own words: no reply, no quoted message.
+
+  What no longer reminds with the switch on: a reply to another message and a message with channel context in front of
+  it (the gateway inserts that text as written, so the person's words cannot be told apart with certainty); a
+  correction made through `severian_correct`, including one the person dictated; a memory in a model's own wording;
+  imported turns that open with a second bracketed label; and rows saved before origin labels existed, until they are
+  labelled (`severian label-origins`). A trigger already saved on such a memory stays in the row and is ignored. With
+  the switch off nothing changes. No misuse is known; no bot in the maintainer's fleet sets the switch. Found in part
+  by an independent review.
 - **Keys are masked wherever memory text leaves the store, behind `SEVERIAN_MASK_SECRETS` (off by default).** One
   rules-only module (`application/secretmask.py`) replaces high-certainty key shapes with `[key hidden]` at the
   context block (including reminders and the worker briefing), Hermes/MCP/HTTP search and fetch results, shared
