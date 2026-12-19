@@ -181,3 +181,24 @@ def test_bearer_token_after_bearer_keeps_the_verb(monkeypatch: pytest.MonkeyPatc
     phrase, _shape = _case("bearer")
     masked = mask_secrets(f"Authorization: {phrase}")
     assert masked == f"Authorization: Bearer {PLACEHOLDER}"
+
+
+# ---- fix round 1, item 1: Bearer followed by any whitespace, any case ----------------------------------------
+
+@pytest.mark.parametrize(
+    ("sep", "word"),
+    [
+        ("  ", "Bearer"), ("\t", "Bearer"), ("\n", "Bearer"), (" \r\n  ", "Bearer"),
+        (" ", "BeArEr"), ("  ", "BEARER"), ("\t", "bearer"),
+    ],
+)
+def test_bearer_with_any_whitespace_and_any_case_is_masked(
+    sep: str, word: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(SECRET_MASK_SWITCH, "1")
+    token = _body(48, 19)
+    shapes: list[str] = []
+    masked = mask_secrets(f"Authorization: {word}{sep}{token} done", shapes=shapes)
+    assert masked == f"Authorization: {word}{sep}{PLACEHOLDER} done"
+    assert shapes == ["bearer"]
+    assert mask_secrets(masked) == masked

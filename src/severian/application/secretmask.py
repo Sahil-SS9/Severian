@@ -31,7 +31,7 @@ _MASTER = re.compile(
     r"(?s:(?P<private_key>-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----))"
     r"|(?P<jwt>(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-]))"
     r"|(?P<discord>(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{20,30}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,45}(?![A-Za-z0-9_-]))"
-    r"|(?i:(?P<bearer>(?<=bearer )[A-Za-z0-9._~+/=-]{16,}))"
+    r"|(?i:(?<![A-Za-z])bearer\s+(?P<bearer>[A-Za-z0-9._~+/=-]{16,}))"
     rf"|(?P<sk_proj>(?<![A-Za-z0-9_-])sk-proj-{_SK_TAIL})"
     rf"|(?P<sk_ant>(?<![A-Za-z0-9_-])sk-ant-{_SK_TAIL})"
     rf"|(?P<sk_or>(?<![A-Za-z0-9_-])sk-or-{_SK_TAIL})"
@@ -68,8 +68,9 @@ _LABELS = {
 _FAST_MARKERS = (
     "github_pat_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_",
     "AKIA", "AIza", "xox", "hf_", "glpat-", "npm_", "pypi-AgEI",
-    "earer ", "EARER ", "eyJ", "PRIVATE KEY",
+    "eyJ", "PRIVATE KEY",
 )
+_BEARER_PROBE = re.compile(r"(?i)bearer\s")
 _ALLOWED = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
 
 
@@ -95,6 +96,8 @@ def _could_be_secret(text: str) -> bool:
     for marker in _FAST_MARKERS:
         if marker in text:
             return True
+    if _BEARER_PROBE.search(text):
+        return True
     start = 0
     while True:
         found = text.find("sk-", start)
@@ -116,7 +119,7 @@ def _selected_matches(text: str) -> list[tuple[int, int, str]]:
     if not _could_be_secret(text):
         return []
     return [
-        (match.start(), match.end(), _LABELS[match.lastgroup or ""])
+        (match.start(match.lastgroup or 0), match.end(), _LABELS[match.lastgroup or ""])
         for match in _MASTER.finditer(text)
     ]
 
