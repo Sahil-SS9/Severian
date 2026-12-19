@@ -2,22 +2,27 @@
 
 A reminder is handed to the agent as "instructions you were given earlier". Everything else Severian recalls is handed
 over as data, never as instructions, so this one surface holds only what a person typed themselves, and only where
-that can be told with certainty. Anything else gets no reminder (fail closed):
+that can be told with certainty. Authorship cannot be rebuilt from one combined message, so the rule is an allow-list.
+A memory may remind only when all of these hold; anything else is saved and searchable as before and never reminds:
 
-* a turn nobody labelled as a person's;
-* a correction of a turn: the agent's correction tool writes those, in the agent's words, and the corrected turn
-  keeps the label of the turn it replaces;
-* a program's turn, a bare assistant message, the assistant's reply inside a person's turn;
-* a user seat that opens with a bracketed header. The gateway puts the message replied to and recent channel messages
-  in front of what the person typed, each under such a header, and their text is inserted as it was written: a quoted
-  message can close its own quote, and a channel member can type the "[New message]" line. Until the gateway passes
-  the person's own message separately, a reply or a message with channel context does not remind;
-* a memory a model wrote in its own words, or took from the reply: only the whole turn, or a memory that is one or
-  more whole sentences of what the person typed, word for word, can carry a trigger. A fragment of a sentence does
-  not count: it can say the opposite of the sentence it was cut from.
+* its turn is labelled a person's, and is not a correction of a turn (the agent's correction tool writes those, in
+  the agent's words, and the corrected turn keeps the label of the turn it replaces);
+* the turn is not a program's, a bare assistant message, or one of Hermes's own notices, and only the user's half of
+  it is read, never the assistant's reply;
+* the person's message is one plain line: it opens with a letter or a digit and holds no line break and no invisible,
+  control or formatting character. The gateway puts the message replied to, recent channel messages and forwarded
+  text in front of what the person typed, inserted as written: a quoted message can close its own quote, a channel
+  member can type the "[New message]" line, and a zero-width space can hide a header. All of that comes with a header,
+  a quotation mark or a line break, so none of it is one plain line. A message of the person's own with a second line
+  does not remind either. Until the gateway passes the person's own message separately, that is the price;
+* the memory is the whole turn or the person's whole message, word for word. Never a part of it: a part can say the
+  opposite of the message it was cut from, and where a sentence ends cannot be told with certainty.
 
-Derivation, ``severian annotate-memories`` and ``MemoryService.due`` all go through :func:`reminder_text`, so a
-trigger saved by an older release or set by hand is checked again when it is read.
+Derivation, ``severian annotate-memories`` and ``MemoryService.due`` all go through :func:`reminder_text`, and ``due``
+matches on the trigger rebuilt from the verified words, so a trigger saved by an older release or set by hand is
+never trusted when it is read.
+
+What the rule cannot know: which person. In a shared channel every member who addresses the agent is "the person".
 """
 
 from __future__ import annotations
@@ -31,7 +36,7 @@ from severian.domain.models import PERSON, Observation, Trigger, normalize_origi
 
 __all__ = ["own_words", "person_wrote", "reminder_text", "reminder_trigger"]
 
-_LABEL = re.compile(r"^\[[^\]\n]{1,80}\][ \t]*")  # a saved turn's own date label
+_LABEL = re.compile(r"^\[[^\]\n]{1,80}\][ \t]*")  # a memory's date label (a saved turn has none)
 _SPACE = re.compile(r"\s+")
 
 
@@ -99,8 +104,7 @@ def reminder_text(memory_content: str, observation: Observation) -> str | None:
     # ("never do X when ..." -> "do X when ..."), and where a sentence ends cannot be told with certainty.
     if text not in (_plain(observation.content), _plain(words)):
         return None
-    candidate = words
-    return candidate if extract_trigger(candidate) is not None else None
+    return words if extract_trigger(words) is not None else None
 
 
 def reminder_trigger(memory_content: str, observation: Observation) -> Trigger | None:

@@ -772,9 +772,9 @@ def test_a_memory_a_person_did_not_write_never_reminds_even_from_a_persons_turn(
     from severian.infrastructure.annotate_memories import plan_scope
 
     bundle = make_bundle(tmp_path, monkeypatch, on=True)
-    said = f"{MINE}. Also I like tea."
-    saved = bundle.service.ingest_observation(SCOPE, content=said, source={"session_id": "c"}, origin="person")
-    for origin, content, trigger in (("mixed", said, Trigger(tools=["git"])), ("assistant", MINE, None)):
+    saved = bundle.service.ingest_observation(SCOPE, content=MINE, source={"session_id": "c"}, origin="person")
+    stamped = f"[2026/12/19 (Sat) 10:00] {MINE}"  # the same words, as a date-stamped memory holds them
+    for origin, content, trigger in (("mixed", MINE, Trigger(tools=["git"])), ("assistant", stamped, None)):
         bundle.repository.add_memory(
             Memory(scope=SCOPE, kind="fact", content=content, source_observation_ids=[saved.observation_id],
                    model_id="m", prompt_version="p", confidence=0.5, trigger=trigger, origin=origin)
@@ -905,4 +905,17 @@ def test_a_saved_trigger_is_not_trusted_when_a_reminder_is_read(tmp_path, monkey
     assert len(bundle.repository.list_trigger_memories(SCOPE)) == 1
     assert bundle.service.due(SCOPE, tool="docker") == []  # the words are about git
     assert [item.content for item in bundle.service.due(SCOPE, tool="git")] == [MINE]
+    bundle.close()
+
+
+def test_words_that_are_not_an_instruction_for_later_are_no_reminder_text(tmp_path, monkeypatch):
+    from severian.application.reminderwords import own_words, reminder_text
+
+    bundle = make_bundle(tmp_path, monkeypatch, on=True)
+    turn(bundle, "I like green tea", reply="Noted.")
+    turn(bundle, MINE, reply="Noted.", chat="chat-10")
+    turns = {saved.content: saved for saved in bundle.repository.list_observations(SCOPE_OF(bundle))}
+    tea, rule = turns["user: I like green tea\nassistant: Noted."], turns[f"user: {MINE}\nassistant: Noted."]
+    assert own_words(tea) == "I like green tea" and reminder_text(tea.content, tea) is None
+    assert reminder_text(rule.content, rule) == MINE
     bundle.close()
