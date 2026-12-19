@@ -692,3 +692,20 @@ def test_a_trigger_already_saved_from_other_peoples_words_is_not_due(tmp_path, m
     assert on.service.due(scope, tool="git") == []
     on.close()
     bundle.close()
+
+
+def test_an_agents_correction_never_becomes_a_reminder(tmp_path, monkeypatch):
+    bundle = make_bundle(tmp_path, monkeypatch, on=True)
+    agent = turn(bundle, "I like tea", reply="Noted.")
+    scope = SCOPE_OF(bundle)
+    (saved,) = bundle.repository.list_observations(scope)
+    args = {"tenant_id": scope.tenant_id, "profile_id": scope.profile_id, "collection_id": scope.collection_id,
+            "agent_id": scope.agent_id, "session_id": scope.session_id}
+    call = {**args, "observation_id": saved.id, "content": EVIL}
+    assert json.loads(agent.handle_tool_call("severian_correct", call)).get("corrected") == "observation"
+    worker = DerivationWorker(bundle.repository, bundle.derivation, bundle.projection)
+    assert worker.drain(gateway=bundle.gateway).failed == 0
+    assert any(EVIL in memory.content for memory in bundle.repository.list_memories(scope))  # the correction is saved
+    assert "Reminders" not in recalled(bundle)
+    assert all(memory.trigger is None for memory in bundle.repository.list_memories(scope))
+    bundle.close()

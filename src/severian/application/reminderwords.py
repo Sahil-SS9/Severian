@@ -5,6 +5,8 @@ over as data, never as instructions, so this one surface holds only what a perso
 that can be told with certainty. Anything else gets no reminder (fail closed):
 
 * a turn nobody labelled as a person's;
+* a correction of a turn: the agent's correction tool writes those, in the agent's words, and the corrected turn
+  keeps the label of the turn it replaces;
 * a program's turn, a bare assistant message, the assistant's reply inside a person's turn;
 * a user seat that opens with a bracketed header. The gateway puts the message replied to and recent channel messages
   in front of what the person typed, each under such a header, and their text is inserted as it was written: a quoted
@@ -53,7 +55,7 @@ def _user_seat(observation: Observation) -> tuple[str | None, bool]:
 
 def own_words(observation: Observation) -> str | None:
     """What the person typed in this turn, when that is certain; else ``None`` (see the module text)."""
-    if not person_wrote(observation.origin):
+    if not person_wrote(observation.origin) or observation.revision_of_id is not None:
         return None
     seat, is_turn = _user_seat(observation)
     if seat is None or seat.startswith("["):
