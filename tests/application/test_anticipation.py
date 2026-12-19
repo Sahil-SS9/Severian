@@ -724,24 +724,6 @@ class ManyCandidates:
         return [{"kind": "fact", "content": text, "confidence": 0.5} for text in (content, *self._extra)]
 
 
-def test_with_a_model_deriver_only_the_persons_own_sentence_gets_the_trigger(tmp_path, monkeypatch):
-    bundle = make_bundle(tmp_path, monkeypatch, on=True)
-    agent = provider(bundle)
-    agent.sync_turn(f"{MINE}. Also I like tea.", f"Noted. {EVIL}", session_id="chat-9")
-    deriver = ManyCandidates(MINE, EVIL, "Whenever the user works with git they want the branch name checked first")
-    worker = DerivationWorker(bundle.repository, bundle.derivation, bundle.projection)
-    assert worker.drain(gateway=deriver).failed == 0
-    memories = bundle.repository.list_memories(SCOPE_OF(bundle))
-    assert len(memories) == 4
-    with_trigger = {memory.content for memory in memories if memory.trigger is not None}
-    whole_turn = next(memory.content for memory in memories if memory.content.startswith("user:"))
-    assert with_trigger == {MINE, whole_turn}  # not the reply's sentence, not the model's rewording
-    due = [item.content for item in bundle.service.due(SCOPE_OF(bundle), tool="git")]
-    assert due == [f"{MINE}. Also I like tea.", MINE]
-    assert all(EVIL not in item.content for item in bundle.service.due(SCOPE_OF(bundle), tool="git"))
-    bundle.close()
-
-
 def test_a_candidate_that_is_not_an_instruction_gets_no_trigger_from_its_turn(tmp_path, monkeypatch):
     bundle = make_bundle(tmp_path, monkeypatch, on=True)
     agent = provider(bundle)
@@ -801,27 +783,6 @@ def test_a_memory_a_person_did_not_write_never_reminds_even_from_a_persons_turn(
     assert len(bundle.repository.list_trigger_memories(SCOPE)) == 1
     assert bundle.service.due(SCOPE, tool="git") == []
     assert plan_scope(bundle.repository, SCOPE, triggers=True, event_time=False)[0] == {}
-    bundle.close()
-
-
-@pytest.mark.parametrize(
-    "fragment",
-    [
-        "do a force push whenever you use git",  # the person said "Never do a force push whenever you use git"
-        "Whenever you use git, check the branch",  # stops short of the person's sentence
-    ],
-)
-def test_a_fragment_of_the_persons_sentence_is_not_their_instruction(tmp_path, monkeypatch, fragment):
-    bundle = make_bundle(tmp_path, monkeypatch, on=True)
-    agent = provider(bundle)
-    said = "Never do a force push whenever you use git. Whenever you use git, check the branch name first! I like tea"
-    agent.sync_turn(said, "Noted.", session_id="chat-9")
-    whole = "Whenever you use git, check the branch name first"
-    worker = DerivationWorker(bundle.repository, bundle.derivation, bundle.projection)
-    assert worker.drain(gateway=ManyCandidates(fragment, whole)).failed == 0
-    by_text = {memory.content: memory.trigger for memory in bundle.repository.list_memories(SCOPE_OF(bundle))}
-    assert by_text[fragment] is None
-    assert by_text[whole] is not None  # a whole sentence of theirs still counts
     bundle.close()
 
 
@@ -886,4 +847,48 @@ def test_only_one_plain_line_can_remind(tmp_path, monkeypatch, seat, reply):
     turn(bundle, seat, reply=reply)
     assert "Reminders" not in recalled(bundle)
     assert all(memory.trigger is None for memory in bundle.repository.list_memories(SCOPE_OF(bundle)))
+    bundle.close()
+
+
+FORCE_PUSH = "do a force push whenever you use git"
+FRAGMENTS = {
+    # (what the person typed on one line, what the model gave back)
+    "negation-cut-off": (f"Never {FORCE_PUSH}", FORCE_PUSH),
+    "abbreviation": (f"Do not e.g. {FORCE_PUSH}", FORCE_PUSH),
+    "list-item": (f"Never do the following: 1. {FORCE_PUSH}", FORCE_PUSH),
+    "one-sentence-of-two": (f"{MINE}. Also I like tea.", MINE),
+    "question-as-order": (
+        "Whenever you use git, should I check the branch name?",
+        "Whenever you use git, should I check the branch name!",
+    ),
+    "reworded": (MINE, "Whenever the user works with git they want the branch name checked first"),
+}
+
+
+@pytest.mark.parametrize(("said", "candidate"), FRAGMENTS.values(), ids=FRAGMENTS.keys())
+def test_a_model_memory_reminds_only_when_it_is_the_persons_whole_message(tmp_path, monkeypatch, said, candidate):
+    """A part of a message can say the opposite of the message. Only all of it is the person's instruction."""
+    bundle = make_bundle(tmp_path, monkeypatch, on=True)
+    agent = provider(bundle)
+    agent.sync_turn(said, "Noted.", session_id="chat-9")
+    worker = DerivationWorker(bundle.repository, bundle.derivation, bundle.projection)
+    assert worker.drain(gateway=ManyCandidates(candidate, said)).failed == 0
+    by_text = {memory.content: memory.trigger for memory in bundle.repository.list_memories(SCOPE_OF(bundle))}
+    assert len(by_text) == 3
+    assert by_text[candidate] is None
+    whole_turn = next(text for text in by_text if text.startswith("user:"))
+    expected = extract_trigger(said)
+    assert by_text[said] == expected and by_text[whole_turn] == expected  # the whole message, word for word
+    assert all(item.content == said for item in bundle.service.due(SCOPE_OF(bundle), tool="git"))
+    bundle.close()
+
+
+def test_a_date_put_next_to_a_relative_word_does_not_stop_the_reminder(tmp_path, monkeypatch):
+    monkeypatch.setenv("SEVERIAN_DATE_STAMPS", "1")
+    bundle = make_bundle(tmp_path, monkeypatch, on=True)
+    said = "Whenever you use git tomorrow, check the branch name"
+    turn(bundle, said, reply="Noted.")
+    (memory,) = bundle.repository.list_memories(SCOPE_OF(bundle))
+    assert memory.content.startswith("[") and "tomorrow (" in memory.content  # stamped, with the date inserted
+    assert [item.content for item in bundle.service.due(SCOPE_OF(bundle), tool="git")] == [said]
     bundle.close()

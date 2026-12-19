@@ -25,6 +25,7 @@ from __future__ import annotations
 import re
 
 from severian.application.anticipation import extract_trigger
+from severian.application.datestamps import _INSERTED
 from severian.application.userfacts import user_text
 from severian.domain.models import PERSON, Observation, Trigger, normalize_origin
 
@@ -84,25 +85,8 @@ def own_words(observation: Observation) -> str | None:
 
 
 def _plain(text: str) -> str:
-    return _SPACE.sub(" ", _LABEL.sub("", text, count=1)).strip()
-
-
-_SENTENCE_END = re.compile(r"(?<=[.!?])\s+|\s*\n+\s*")
-
-
-def _sentences(text: str) -> list[str]:
-    parts = (_SPACE.sub(" ", part).strip().rstrip(".!?") for part in _SENTENCE_END.split(text))
-    return [part for part in parts if part]
-
-
-def _whole_sentences(text: str, words: str) -> bool:
-    """``text`` is one or more whole, consecutive sentences (or lines) of ``words``, not a fragment of one.
-
-    A fragment can say the opposite of the sentence it was cut from ("never do X when ..." -> "do X when ...").
-    """
-    wanted, said = _sentences(text), _sentences(words)
-    width = len(wanted)
-    return bool(wanted) and any(said[start : start + width] == wanted for start in range(len(said) - width + 1))
+    """``text`` without a memory's date label and inserted dates (``datestamps``), spaces evened out."""
+    return _SPACE.sub(" ", _INSERTED.sub("", _LABEL.sub("", text, count=1))).strip()
 
 
 def reminder_text(memory_content: str, observation: Observation) -> str | None:
@@ -111,12 +95,11 @@ def reminder_text(memory_content: str, observation: Observation) -> str | None:
     if words is None:
         return None
     text = _plain(memory_content)
-    if text == _plain(observation.content):  # the memory is the whole turn: remind with the person's half of it
-        candidate = words
-    elif text and _whole_sentences(text, words):  # the person's own sentence(s), word for word
-        candidate = text
-    else:  # a model's wording, a fragment, or something lifted from the reply: not what the person typed
+    # The whole turn, or the person's whole message word for word. Never a part of it: a part can say the opposite
+    # ("never do X when ..." -> "do X when ..."), and where a sentence ends cannot be told with certainty.
+    if text not in (_plain(observation.content), _plain(words)):
         return None
+    candidate = words
     return candidate if extract_trigger(candidate) is not None else None
 
 
