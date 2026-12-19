@@ -22,6 +22,7 @@ from severian.application.ports import (
 from severian.application.ports import (
     DerivationGateway as DerivationGateway,
 )
+from severian.application.secretmask import mask_secrets
 from severian.application.truthresolution import TruthResolver
 from severian.application.userfacts import (
     FACT_KIND,
@@ -303,7 +304,7 @@ class DerivationService:
         if not self._anticipation or self._cue_generator is None:
             return []
         try:
-            return list(self._cue_generator(content))
+            return list(self._cue_generator(mask_secrets(content)))
         except Exception:  # cues are an extra; the memory must still be written
             return []
 
@@ -334,7 +335,7 @@ class DerivationService:
             if normalize_origin(observation.origin) == PROGRAM:
                 said = None  # audit F17: a program's turn (labelled after its job was queued) never reaches the model
             if said:
-                turns.append((said, observation, time_label(observation.content)))
+                turns.append((mask_secrets(said), observation, time_label(observation.content)))
         if not turns:
             return UserFacts()
         try:
@@ -349,6 +350,7 @@ class DerivationService:
         for number, (said, observation, label) in enumerate(turns, 1):
             memories = []
             for fact in found.facts.get(number, []):
+                fact = mask_secrets(fact)
                 if not grounded(fact, said):  # misattached specifics or pasted text: never stored
                     continue
                 content = f"{label} {fact}" if label else fact

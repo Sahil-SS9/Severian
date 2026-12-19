@@ -5,6 +5,15 @@ variables; see the Configuration table in the [README](README.md).
 
 ## [Unreleased]
 
+### Security
+- **Keys are masked wherever memory text leaves the store, behind `SEVERIAN_MASK_SECRETS` (off by default).** One
+  rules-only module (`application/secretmask.py`) replaces high-certainty key shapes with `[key hidden]` at the
+  context block (including reminders and the worker briefing), Hermes/MCP/HTTP search and fetch results, shared
+  search, and the write-time model inputs of the facts extractor, truth resolution, cue generation, dream writer
+  and optional episode summariser. The stored row, raw evidence and indexes are untouched; export/import,
+  snapshots, the audit log and operator CLI output stay unmasked. Saving a turn with a match writes one
+  `secret.detected` audit row with the observation id and shape names only. Off is byte-identical.
+
 ## [0.6.11] - 2026-12-15
 
 ### Security

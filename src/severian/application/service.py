@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 import os
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -57,6 +57,7 @@ from severian.application.retrieval import (
     recall_stage,
     stop_recall_on_deadline,
 )
+from severian.application.secretmask import mask_secrets, secret_masking_enabled
 from severian.application.statements import assess_truth, drop_replaced
 from severian.application.truthresolution import truth_resolution_enabled
 from severian.application.userfacts import FACT_KIND, FACTS_JOB, user_facts_enabled, user_text
@@ -244,6 +245,31 @@ class MemoryService:
 
     # -- writes ---------------------------------------------------------
 
+    def _record_secret_detection(self, scope: Scope, observation_id: str, content: str) -> None:
+        """One ``secret.detected`` audit row for a saved turn with a match: id and shape names only."""
+        shapes: list[str] = []
+        if content:
+            mask_secrets(content, shapes=shapes)
+        if shapes:
+            self._repository.append_audit(
+                scope, "secret.detected", observation_id, {"shapes": list(shapes)}
+            )
+
+    def _masked_observation(self, observation: Observation) -> Observation:
+        if not secret_masking_enabled():
+            return observation
+        return observation.model_copy(
+            update={
+                "content": mask_secrets(observation.content),
+                "raw_content": mask_secrets(observation.raw_content),
+            }
+        )
+
+    def _masked_note(self, note: TaskNote) -> TaskNote:
+        if not secret_masking_enabled():
+            return note
+        return note.model_copy(update={"state": mask_secrets(note.state)})
+
     def ingest_observation(
         self,
         scope: Scope,
@@ -257,7 +283,9 @@ class MemoryService:
         result = self._ingestion.ingest(
             scope, content, dict(source or {}), also_queue=self._fact_jobs(origin), origin=origin
         )
-        return ObservationView.from_result(result)
+        self._record_secret_detection(scope, result.observation.id, result.observation.content)
+        view = ObservationView.from_result(result)
+        return replace(view, content=mask_secrets(view.content))
 
     def _fact_jobs(self, origin: str | None = None) -> tuple[str, ...]:
         """Extra job kinds for a saved turn: the background fact job while SEVERIAN_USER_FACTS is on.
@@ -327,6 +355,7 @@ class MemoryService:
         revision = self._repository.revise_observation(
             scope, observation_id, content, derive=True, also_queue=self._fact_jobs(origin)
         )
+        self._record_secret_detection(scope, revision.id, revision.content)
         superseded = self._repository.supersede_memories_for_source(scope, observation_id)
         self._repository.retract_relations_for_source(scope, observation_id)
         if superseded:
@@ -334,7 +363,7 @@ class MemoryService:
             # only the superseded memories leave the indexes (no scope-wide re-encode); a failed
             # targeted delete falls back to the failure-safe rebuild.
             self._sync_or_rebuild(scope, affected)
-        return revision
+        return self._masked_observation(revision)
 
     # -- erasure lifecycle (OPS-02) -------------------------------------
 
@@ -425,7 +454,7 @@ class MemoryService:
         """
         outcome = self._repository.erase_observation_cascade(scope, observation_id, reason=reason)
         self._sync_or_rebuild(scope, outcome.memory_ids)
-        return self._repository.get_observation(scope, observation_id)
+        return self._masked_observation(self._repository.get_observation(scope, observation_id))
 
     def _sync_or_rebuild(self, scope: Scope, memory_ids: Sequence[str]) -> None:
         """Converge exactly ``memory_ids`` in the indexes; fall back to the scope rebuild (0.6.4).
@@ -478,20 +507,34 @@ class MemoryService:
         return self._repository
 
     def set_task_note(self, scope: Scope, task: str, state: str, metadata: Mapping[str, Any] | None = None) -> TaskNote:
-        return self._task_notes().set_task_note(scope, task, state, dict(metadata or {}))
+        return self._masked_note(self._task_notes().set_task_note(scope, task, state, dict(metadata or {})))
 
     def get_task_note(self, scope: Scope, task: str) -> tuple[TaskNote | None, list[TaskNote]]:
-        return self._task_notes().get_task_note(scope, task)
+        current, history = self._task_notes().get_task_note(scope, task)
+        return (
+            self._masked_note(current) if current is not None else None,
+            [self._masked_note(note) for note in history],
+        )
 
     def list_task_notes(self, scope: Scope) -> list[TaskNote]:
-        return self._task_notes().list_task_notes(scope)
+        return [self._masked_note(note) for note in self._task_notes().list_task_notes(scope)]
 
     def task_note_page(self, scope: Scope, cursor: str | None = None) -> dict[str, Any]:
         """One page of ``list`` (see ``note_listing``). Raises ``InvalidCursorError`` for a cursor it never gave out."""
         repository = self._task_notes()
         if isinstance(repository, TaskNotePages):
-            return note_page(repository, scope, cursor=cursor)
-        return note_listing(repository.list_task_notes(scope), cursor=cursor)
+            page = note_page(repository, scope, cursor=cursor)
+        else:
+            page = note_listing(repository.list_task_notes(scope), cursor=cursor)
+        if secret_masking_enabled():
+            page = {
+                **page,
+                "tasks": [
+                    {**entry, "preview": mask_secrets(str(entry.get("preview", "")))}
+                    for entry in page.get("tasks", [])
+                ],
+            }
+        return page
 
     def clear_task_note(self, scope: Scope, task: str) -> bool:
         return self._task_notes().clear_task_note(scope, task)
@@ -500,7 +543,7 @@ class MemoryService:
         # ``CanonicalRepository.get_observation`` already filters by scope
         # in SQLite. We forward unchanged; cross-scope access raises
         # ``NotFoundError`` from the storage layer.
-        return self._repository.get_observation(scope, observation_id)
+        return self._masked_observation(self._repository.get_observation(scope, observation_id))
 
     def record_recall(self, scope: Scope, *, action: str, recall_id: str, metadata: Mapping[str, Any]) -> None:
         """M-5 (SEVERIAN_RECALL_LEDGER): one ``recall.delivered`` or ``recall.used`` audit row. Ids and counts only;
@@ -521,7 +564,10 @@ class MemoryService:
         the dashboard can open any search hit without assuming it is an
         observation. Cross-scope access raises ``NotFoundError``.
         """
-        return self._repository.get_memory(scope, memory_id)
+        memory = self._repository.get_memory(scope, memory_id)
+        if not secret_masking_enabled():
+            return memory
+        return memory.model_copy(update={"content": mask_secrets(memory.content)})
 
     def rollback_memory(self, scope: Scope, revision_id: str) -> Memory:
         """Restore a historical revision as the active memory head (A-2).
@@ -602,7 +648,7 @@ class MemoryService:
         context = DueContext(tool=tool, path=path, repo=repo, message=message)
         candidates = [m for m in self._repository.list_trigger_memories(scope) if not program_hidden(m)]  # M-2
         return [
-            DueView(memory.id, memory.content, tuple(memory.source_observation_ids))
+            DueView(memory.id, mask_secrets(memory.content), tuple(memory.source_observation_ids))
             for memory in match_due(candidates, context, limit=limit)
         ]
 
@@ -752,7 +798,16 @@ class MemoryService:
             results = [item for item in pool if item.memory.id in replacers or item.memory.id in already][:limit]
         if message_units_enabled():
             results = prefer_message_units(results)
-        views = [SearchHitView.from_result(item, **labels.get(item.memory.id, {})) for item in results]
+        views: list[SearchHitView] = []
+        for item in results:
+            hit_view = SearchHitView.from_result(item, **labels.get(item.memory.id, {}))
+            if secret_masking_enabled():
+                hit_view = replace(
+                    hit_view,
+                    content=mask_secrets(hit_view.content),
+                    previous=tuple(mask_secrets(earlier) for earlier in hit_view.previous),
+                )
+            views.append(hit_view)
         return views
 
     def conflict_note(self, hits: Sequence[SearchHitView], *, query: str | None = None) -> str | None:
@@ -854,7 +909,8 @@ class MemoryService:
             texts = mark_later_units(hits)
         else:
             texts = {}
-        return ContextV2Assembler(max_chars=max_chars).assemble(self._context_items_v2(scope, hits, texts=texts))
+        block = ContextV2Assembler(max_chars=max_chars).assemble(self._context_items_v2(scope, hits, texts=texts))
+        return block
 
     def _context_items_v2(
         self, scope: Scope, hits: list[SearchHitView], *, texts: dict[str, str] | None = None
@@ -870,7 +926,8 @@ class MemoryService:
             if memory.kind == FACT_KIND and memory.source_observation_ids:
                 observation = self._source_observation(scope, memory.source_observation_ids[0])
                 if observation is not None:
-                    quote = quote_of(user_text(observation.content, observation.source))
+                    quoted = quote_of(user_text(observation.content, observation.source))
+                    quote = mask_secrets(quoted) if quoted is not None else None
             # The date the user said it: the memory's own label first; a fact's source turn
             # second (facts are clean sentences and carry no label themselves); save time last.
             said = said_date(memory.content)
@@ -880,7 +937,7 @@ class MemoryService:
                 said = said_date(memory.content, memory.created_at)
             items.append(
                 ContextItem(
-                    content=(texts or {}).get(hit.memory_id, memory.content),
+                    content=mask_secrets((texts or {}).get(hit.memory_id, memory.content)),
                     state=state_label(hit.truth_state),
                     said=said,
                     quote=quote,
@@ -965,9 +1022,12 @@ class MemoryService:
                     fused_score=hit.fused_score,
                 )
             )
-        stored = [result.memory.content for result in results]
+        stored = [mask_secrets(result.memory.content) for result in results]
         note = conflict_note(stored, query=query) if self._conflict_notes else None
-        displayed = [texts.get(result.memory.id, result.memory.content) for result in results]
+        displayed = [
+            mask_secrets(texts[result.memory.id]) if result.memory.id in texts else stored[index]
+            for index, result in enumerate(results)
+        ]
         block = assembler.assemble(
             results, contents=displayed, query=query, trim_replies=self._reply_trim, note=note, header=header
         )
@@ -998,7 +1058,14 @@ class MemoryService:
             )
             for memory in extra
         )
-        return assembler.assemble(results, query=query, trim_replies=self._reply_trim, note=note, header=header)
+        return assembler.assemble(
+            results,
+            contents=[mask_secrets(result.memory.content) for result in results],
+            query=query,
+            trim_replies=self._reply_trim,
+            note=note,
+            header=header,
+        )
 
     def health(self) -> HealthReport:
         components: dict[str, str] = {}

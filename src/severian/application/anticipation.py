@@ -29,6 +29,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from severian.application.secretmask import mask_secrets
 from severian.domain.models import Memory, Trigger
 
 _log = logging.getLogger(__name__)
@@ -146,6 +147,7 @@ class CueGenerator:
             self.timings.append(time.perf_counter() - started)
 
     def _generate(self, content: str) -> list[str]:
+        content = mask_secrets(content)
         body = json.dumps(
             {
                 "model": self.model,

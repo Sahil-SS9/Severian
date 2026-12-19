@@ -53,6 +53,7 @@ from severian.application.dreamtriage import (
 from severian.application.dreamwriter import DreamWriter
 from severian.application.message_units import MESSAGE_UNIT_KIND
 from severian.application.ports import CanonicalRepository
+from severian.application.secretmask import mask_secrets
 from severian.application.visibility import program_hidden
 from severian.domain.errors import ConflictError, NotFoundError
 from severian.domain.models import PROGRAM, Memory, Scope
@@ -1116,7 +1117,7 @@ class ConsolidationService:
             if self._writer is not None:
                 report.writer = self._writer.stats.summary()
             return defaults
-        inputs = [by_id[group.survivor_id].content for group in groups]
+        inputs = [mask_secrets(by_id[group.survivor_id].content) for group in groups]
         written = self._writer.write(inputs)
         report.writer = self._writer.stats.summary()
         return [

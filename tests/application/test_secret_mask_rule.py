@@ -1,0 +1,183 @@
+"""Secret masking rule: one switch, one shape rule, rules only, idempotent."""
+from __future__ import annotations
+
+import pytest
+
+from severian.application.secretmask import (
+    PLACEHOLDER,
+    SECRET_MASK_SWITCH,
+    mask_secrets,
+    secret_masking_enabled,
+)
+
+_ALPHABET = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+_UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+
+
+def _body(length: int, seed: int) -> str:
+    return "".join(_ALPHABET[(seed * 7 + index * 13) % len(_ALPHABET)] for index in range(length))
+
+
+def _upper(length: int, seed: int) -> str:
+    return "".join(_UPPER[(seed * 5 + index * 11) % len(_UPPER)] for index in range(length))
+
+
+def _case(kind: str) -> tuple[str, str]:
+    """Return (planted value, expected shape name) for one owned shape."""
+    seeds = {
+        "sk-proj": 1, "sk-ant": 2, "sk-or": 3, "sk": 4,
+        "ghp": 5, "gho": 6, "ghu": 7, "ghs": 8, "ghr": 9, "github_pat": 10,
+        "aws": 11, "google": 12, "slack": 13, "hf": 14, "gitlab": 15,
+        "npm": 16, "pypi": 17, "discord": 18, "bearer": 19, "jwt": 20, "private-key": 21,
+    }
+    seed = seeds[kind]
+    if kind in {"sk-proj", "sk-ant", "sk-or", "sk"}:
+        return f"{kind}-{_body(32, seed)}", kind
+    if kind in {"ghp", "gho", "ghu", "ghs", "ghr"}:
+        return f"{kind}_{_body(36, seed)}", "github"
+    if kind == "github_pat":
+        return f"github_pat_{_body(22, seed)}_{_body(59, seed + 1)}", "github"
+    if kind == "aws":
+        return "AKIA" + _upper(16, seed), "aws"
+    if kind == "google":
+        return "AIza" + _body(35, seed), "google"
+    if kind == "slack":
+        return "xoxb-" + _body(24, seed), "slack"
+    if kind == "hf":
+        return "hf_" + _body(34, seed), "hf"
+    if kind == "gitlab":
+        return "glpat-" + _body(24, seed), "gitlab"
+    if kind == "npm":
+        return "npm_" + _body(36, seed), "npm"
+    if kind == "pypi":
+        return "pypi-AgEI" + _body(40, seed), "pypi"
+    if kind == "discord":
+        return f"{_body(26, seed)}.{_body(6, seed + 1)}.{_body(38, seed + 2)}", "discord"
+    if kind == "bearer":
+        return "Bearer " + _body(48, seed), "bearer"
+    if kind == "jwt":
+        return f"eyJ{_body(20, seed)}.{_body(20, seed + 1)}.{_body(20, seed + 2)}", "jwt"
+    if kind == "private-key":
+        return (
+            "-----BEGIN RSA PRIVATE KEY-----\n"
+            f"{_body(64, seed)}\n"
+            f"{_body(64, seed + 1)}\n"
+            "-----END RSA PRIVATE KEY-----"
+        ), "private-key"
+    raise ValueError(kind)
+
+
+_KINDS = [
+    "sk-proj", "sk-ant", "sk-or", "sk",
+    "ghp", "gho", "ghu", "ghs", "ghr", "github_pat",
+    "aws", "google", "slack", "hf", "gitlab", "npm", "pypi",
+    "discord", "bearer", "jwt", "private-key",
+]
+
+
+def test_switch_is_off_by_default() -> None:
+    assert SECRET_MASK_SWITCH == "SEVERIAN_MASK_SECRETS"
+    assert secret_masking_enabled({}) is False
+    assert secret_masking_enabled() is False
+
+
+@pytest.mark.parametrize("value", ["1", "true", "TRUE", "yes", "on", "ON"])
+def test_switch_on_values(value: str) -> None:
+    assert secret_masking_enabled({SECRET_MASK_SWITCH: value}) is True
+
+
+@pytest.mark.parametrize("value", ["", "0", "false", "no", "off", "maybe"])
+def test_switch_off_values(value: str) -> None:
+    assert secret_masking_enabled({SECRET_MASK_SWITCH: value}) is False
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_each_shape_is_replaced_and_idempotent(kind: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(SECRET_MASK_SWITCH, "1")
+    value, shape = _case(kind)
+    text = f"before {value} after"
+    shapes: list[str] = []
+    masked = mask_secrets(text, shapes=shapes)
+    if value in masked:
+        raise AssertionError(f"{kind}: planted value survived masking")
+    if PLACEHOLDER not in masked:
+        raise AssertionError(f"{kind}: placeholder missing")
+    if kind == "bearer":
+        assert masked == f"before Bearer {PLACEHOLDER} after"
+    else:
+        assert masked == f"before {PLACEHOLDER} after"
+    assert shapes == [shape]
+    assert mask_secrets(masked) == masked
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_switch_unset_returns_the_exact_text(kind: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(SECRET_MASK_SWITCH, raising=False)
+    value, _shape = _case(kind)
+    text = f"before {value} after"
+    shapes: list[str] = []
+    assert mask_secrets(text, shapes=shapes) is text
+    assert shapes == []
+
+
+def test_every_off_value_is_byte_identical() -> None:
+    for value in ("", "0", "false", "off", "no", "maybe"):
+        monkeypatch = pytest.MonkeyPatch()
+        monkeypatch.setenv(SECRET_MASK_SWITCH, value)
+        text = "my key is sk-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+        try:
+            assert mask_secrets(text) == text
+        finally:
+            monkeypatch.undo()
+
+
+def test_multiple_matches_and_shapes_are_reported_once() -> None:
+    key_one, _ = _case("sk-proj")
+    key_two, _ = _case("aws")
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setenv(SECRET_MASK_SWITCH, "1")
+    try:
+        shapes: list[str] = []
+        masked = mask_secrets(f"A {key_one} B {key_two} C {key_one} D", shapes=shapes)
+    finally:
+        monkeypatch.undo()
+    assert masked.count(PLACEHOLDER) == 3
+    assert key_one not in masked and key_two not in masked
+    assert shapes == ["sk-proj", "aws"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "commit 0123456789abcdef0123456789abcdef01234567 is clean",
+        "file sha256 " + "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        "id 123e4567-e89b-12d3-a456-426614174000 is a UUID",
+        "short sk-not-a-key and AKIA1234 and AIza12345 and xoxb-1234",
+        "Bearer short and eyJshort.eyJshort.eyJshort",
+        "-----BEGIN PUBLIC KEY-----\nnot a private key\n-----END PUBLIC KEY-----",
+    ],
+)
+def test_hashes_uuids_and_lookalikes_are_not_matched(text: str) -> None:
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setenv(SECRET_MASK_SWITCH, "1")
+    try:
+        shapes: list[str] = []
+        assert mask_secrets(text, shapes=shapes) == text
+        assert shapes == []
+    finally:
+        monkeypatch.undo()
+
+
+def test_private_key_block_is_replaced_as_a_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(SECRET_MASK_SWITCH, "1")
+    value, _shape = _case("private-key")
+    masked = mask_secrets(f"prefix\n{value}\nsuffix")
+    assert masked == f"prefix\n{PLACEHOLDER}\nsuffix"
+    assert "BEGIN RSA PRIVATE KEY" not in masked and "END RSA PRIVATE KEY" not in masked
+
+
+def test_bearer_token_after_bearer_keeps_the_verb(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(SECRET_MASK_SWITCH, "1")
+    phrase, _shape = _case("bearer")
+    masked = mask_secrets(f"Authorization: {phrase}")
+    assert masked == f"Authorization: Bearer {PLACEHOLDER}"
