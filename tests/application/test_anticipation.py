@@ -892,3 +892,17 @@ def test_a_date_put_next_to_a_relative_word_does_not_stop_the_reminder(tmp_path,
     assert memory.content.startswith("[") and "tomorrow (" in memory.content  # stamped, with the date inserted
     assert [item.content for item in bundle.service.due(SCOPE_OF(bundle), tool="git")] == [said]
     bundle.close()
+
+
+def test_a_saved_trigger_is_not_trusted_when_a_reminder_is_read(tmp_path, monkeypatch):
+    """An older release, ``annotate-memories`` or a hand edit can leave a trigger that the words do not justify."""
+    bundle = make_bundle(tmp_path, monkeypatch, on=True)
+    saved = bundle.service.ingest_observation(SCOPE, content=MINE, source={"session_id": "c"}, origin="person")
+    bundle.repository.add_memory(
+        Memory(scope=SCOPE, kind="fact", content=MINE, source_observation_ids=[saved.observation_id],
+               model_id="m", prompt_version="p", confidence=0.5, trigger=Trigger(tools=["docker"]), origin="person")
+    )
+    assert len(bundle.repository.list_trigger_memories(SCOPE)) == 1
+    assert bundle.service.due(SCOPE, tool="docker") == []  # the words are about git
+    assert [item.content for item in bundle.service.due(SCOPE, tool="git")] == [MINE]
+    bundle.close()

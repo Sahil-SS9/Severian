@@ -23,6 +23,7 @@ from severian.application.anticipation import (
     MAX_REMINDERS,
     DueContext,
     anticipation_enabled,
+    extract_trigger,
     match_due,
 )
 from severian.application.conflicts import conflict_note, conflict_notes_enabled
@@ -662,7 +663,8 @@ class MemoryService:
             text = self._reminder_text(scope, memory)
             if text is not None:
                 shown[memory.id] = text
-                candidates.append(memory)
+                # Matched on the trigger the verified words justify, not on the one saved in the row.
+                candidates.append(memory.model_copy(update={"trigger": extract_trigger(text)}))
         return [
             DueView(memory.id, mask_secrets(shown[memory.id]), tuple(memory.source_observation_ids))
             for memory in match_due(candidates, context, limit=limit)
