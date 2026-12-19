@@ -14,7 +14,8 @@ variables; see the Configuration table in the [README](README.md).
   left out. One rule now decides it (`application/reminderwords.py`), at save time, in `severian annotate-memories
   --triggers` and again each time a reminder is read:
   - the turn is labelled `person`, is not a correction, and its user seat does not open with a bracketed header;
-  - the memory is the whole turn, or its text is found word for word in what the person typed;
+  - the memory is the whole turn, or one or more whole sentences of what the person typed, word for word (a
+    fragment of a sentence does not count: it can say the opposite);
   - the reminder shows the person's own words: no reply, no quoted message.
 
   What no longer reminds with the switch on: a reply to another message and a message with channel context in front of

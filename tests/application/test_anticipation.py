@@ -802,3 +802,24 @@ def test_a_memory_a_person_did_not_write_never_reminds_even_from_a_persons_turn(
     assert bundle.service.due(SCOPE, tool="git") == []
     assert plan_scope(bundle.repository, SCOPE, triggers=True, event_time=False)[0] == {}
     bundle.close()
+
+
+@pytest.mark.parametrize(
+    "fragment",
+    [
+        "do a force push whenever you use git",  # the person said "Never do a force push whenever you use git"
+        "Whenever you use git, check the branch",  # stops short of the person's sentence
+    ],
+)
+def test_a_fragment_of_the_persons_sentence_is_not_their_instruction(tmp_path, monkeypatch, fragment):
+    bundle = make_bundle(tmp_path, monkeypatch, on=True)
+    agent = provider(bundle)
+    said = "Never do a force push whenever you use git. Whenever you use git, check the branch name first!\nI like tea"
+    agent.sync_turn(said, "Noted.", session_id="chat-9")
+    whole = "Whenever you use git, check the branch name first"
+    worker = DerivationWorker(bundle.repository, bundle.derivation, bundle.projection)
+    assert worker.drain(gateway=ManyCandidates(fragment, whole)).failed == 0
+    by_text = {memory.content: memory.trigger for memory in bundle.repository.list_memories(SCOPE_OF(bundle))}
+    assert by_text[fragment] is None
+    assert by_text[whole] is not None  # a whole sentence of theirs still counts
+    bundle.close()
