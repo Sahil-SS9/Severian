@@ -290,3 +290,30 @@ def test_new_prefixed_shapes_do_not_match_lookalikes(text: str, monkeypatch: pyt
     shapes: list[str] = []
     assert mask_secrets(text, shapes=shapes) == text
     assert shapes == []
+
+
+# ---- fix round 1, item 4: 'bearer' followed by an ordinary long word is prose, not a token ---------------------
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "the bearer authentication-documentation-page is long",
+        "Bearer authentication.documentation.reference",
+        "bearer\nconfigurationmanagementsystem",
+        "A Bearer  internationalisation-and-localisation",
+        "the bearer of this letter ABCDEFGHIJKLMNOPQRSTUVWXYZ is named",
+    ],
+)
+def test_bearer_followed_by_prose_is_not_masked(text: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(SECRET_MASK_SWITCH, "1")
+    shapes: list[str] = []
+    assert mask_secrets(text, shapes=shapes) == text
+    assert shapes == []
+
+
+@pytest.mark.parametrize(
+    "token", ["a1b2c3d4e5f6a7b8c9d0e1f2", "0123456789abcdef0123456789abcdef", "Zm9vYmFy.1234abcd-+/=XYZ"]
+)
+def test_bearer_tokens_with_a_letter_and_a_digit_still_match(token: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(SECRET_MASK_SWITCH, "1")
+    assert mask_secrets(f"Bearer {token}") == f"Bearer {PLACEHOLDER}"

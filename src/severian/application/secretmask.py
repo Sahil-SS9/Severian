@@ -38,7 +38,7 @@ _MASTER = re.compile(
     r"(?s:(?P<private_key>-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)))"
     r"|(?P<jwt>(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-]))"
     r"|(?P<discord>(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{20,30}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,45}(?![A-Za-z0-9_-]))"
-    r"|(?i:(?<![A-Za-z])bearer\s+(?P<bearer>[A-Za-z0-9._~+/=-]{16,}))"
+    r"|(?i:(?<![A-Za-z])bearer\s+(?P<bearer>(?=[A-Za-z0-9._~+/=-]*[A-Za-z])(?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=-]{16,}))"
     rf"|(?P<sk_proj>(?<![A-Za-z0-9_-])sk-proj-{_SK_TAIL})"
     rf"|(?P<sk_ant>(?<![A-Za-z0-9_-])sk-ant-{_SK_TAIL})"
     rf"|(?P<sk_or>(?<![A-Za-z0-9_-])sk-or-{_SK_TAIL})"
