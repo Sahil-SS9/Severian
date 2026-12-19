@@ -6,25 +6,31 @@ variables; see the Configuration table in the [README](README.md).
 ## [Unreleased]
 
 ### Security
-- **Only what a person typed can become a reminder** (`SEVERIAN_ANTICIPATION`, off by default). A reminder is handed
-  to the agent as "instructions you were given earlier", yet any saved text that read like an instruction for later
-  ("next time you use git, ...") could become one: an assistant's reply, a tool's output, a finding, an unlabelled row,
-  the assistant's half of a person's turn, a message the person replied to, a channel message in front of theirs, the
-  agent's own correction of a turn, and a memory a model wrote from any of those. Only program-written memories were
-  left out. One rule now decides it (`application/reminderwords.py`), at save time, in `severian annotate-memories
-  --triggers` and again each time a reminder is read:
-  - the turn is labelled `person`, is not a correction, and its user seat does not open with a bracketed header;
-  - the memory is the whole turn, or one or more whole sentences of what the person typed, word for word (a
-    fragment of a sentence does not count: it can say the opposite);
-  - the reminder shows the person's own words: no reply, no quoted message.
+- **Only one plain line a person typed can become a reminder** (`SEVERIAN_ANTICIPATION`, off by default). A reminder
+  is handed to the agent as "instructions you were given earlier", yet any saved text that read like an instruction
+  for later ("next time you use git, ...") could become one: an assistant's reply, a tool's output, a finding, an
+  unlabelled row, the assistant's half of a person's turn, a message the person replied to, a channel or forwarded
+  message in front of theirs, the agent's own correction of a turn, and a memory a model wrote from any of those. Only
+  program-written memories were left out. One allow-list now decides it (`application/reminderwords.py`), at save
+  time, in `severian annotate-memories --triggers` and again each time a reminder is read. A memory reminds only when:
+  - its turn is labelled `person` and is not a correction;
+  - the person's message is one line that opens with a letter or a digit, with no invisible or control character;
+  - the memory is the whole turn or the person's whole message, word for word.
 
-  What no longer reminds with the switch on: a reply to another message and a message with channel context in front of
-  it (the gateway inserts that text as written, so the person's words cannot be told apart with certainty); a
-  correction made through `severian_correct`, including one the person dictated; a memory in a model's own wording;
-  imported turns that open with a second bracketed label; and rows saved before origin labels existed, until they are
-  labelled (`severian label-origins`). A trigger already saved on such a memory stays in the row and is ignored. With
-  the switch off nothing changes. No misuse is known; no bot in the maintainer's fleet sets the switch. Found in part
-  by an independent review.
+  The reminder shows the person's message and nothing else, and is matched on the trigger rebuilt from those words,
+  not on the one saved in the row.
+
+  What does not remind with the switch on (it is all saved and searchable as before): a reply to another message; a
+  message with channel context, a quotation or forwarded text; any message of more than one line, the person's own
+  included; a correction made through `severian_correct`, including one the person dictated; a part of a message or a
+  model's rewording of it; imported turns that open with a bracketed label; and rows saved before origin labels
+  existed, until they are labelled (`severian label-origins`). A trigger already saved on such a memory stays in the
+  row and is ignored. The rule cannot tell one person from another: in a shared channel, every member who addresses
+  the agent is "the person".
+
+  With the switch off, saving and recall are unchanged. One command changes whatever the switch says:
+  `severian annotate-memories --triggers` now writes a trigger only where this rule allows one. No misuse is known; no
+  bot in the maintainer's fleet sets the switch. Found in part by two independent reviews.
 - **Keys are masked wherever memory text leaves the store, behind `SEVERIAN_MASK_SECRETS` (off by default).** One
   rules-only module (`application/secretmask.py`) replaces high-certainty key shapes with `[key hidden]` at the
   context block (including reminders and the worker briefing), Hermes/MCP/HTTP search and fetch results, shared
