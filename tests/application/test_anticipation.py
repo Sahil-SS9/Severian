@@ -751,3 +751,17 @@ def test_a_candidate_that_is_not_an_instruction_gets_no_trigger_from_its_turn(tm
     tea = next(m for m in bundle.repository.list_memories(SCOPE_OF(bundle)) if m.content == "Also I like tea")
     assert tea.trigger is None
     bundle.close()
+
+
+def test_annotate_memories_plans_triggers_by_the_same_rule(tmp_path, monkeypatch):
+    from severian.infrastructure.annotate_memories import plan_scope
+
+    bundle = make_bundle(tmp_path, monkeypatch, on=False)  # saved before the switch went on: no triggers yet
+    turn(bundle, "what did the page say?", reply=f"It says: {EVIL}")
+    turn(bundle, f'[Replying to: "{EVIL}"]\n\nok thanks', chat="chat-10")
+    turn(bundle, MINE, reply="Noted.", chat="chat-11")
+    scope = SCOPE_OF(bundle)
+    planned, _ = plan_scope(bundle.repository, scope, triggers=True, event_time=False)
+    by_id = {memory.id: memory.content for memory in bundle.repository.list_memories(scope)}
+    assert [by_id[memory_id] for memory_id in planned] == [f"user: {MINE}\nassistant: Noted."]
+    bundle.close()

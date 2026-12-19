@@ -15,8 +15,8 @@ that can be told with certainty. Anything else gets no reminder (fail closed):
 * a memory a model wrote in its own words, or took from the reply: only the whole turn, or a memory whose text is
   found word for word in what the person typed, can carry a trigger.
 
-Derivation and ``MemoryService.due`` both go through :func:`reminder_text`, so a trigger saved by an older release or
-set by hand is checked again when it is read.
+Derivation, ``severian annotate-memories`` and ``MemoryService.due`` all go through :func:`reminder_text`, so a
+trigger saved by an older release or set by hand is checked again when it is read.
 """
 
 from __future__ import annotations

@@ -2,7 +2,8 @@
 
 ``SEVERIAN_ANTICIPATION`` gives each new memory a reminder trigger when it is an instruction for later, and
 ``SEVERIAN_EVENT_TIME`` gives it the time it happened. Memories saved before a switch went on have neither. This
-fills them by the same rules (no model): ``extract_trigger`` on the memory's text, and ``extract_event_span`` read
+fills them by the same rules (no model): the write path's reminder rule (``reminderwords``: only what a person
+typed), and ``extract_event_span`` read
 against the time its first source message was written. Message units, maintenance markers and program-written
 memories are left alone, as the write path leaves them.
 
@@ -20,10 +21,10 @@ from typing import Any
 
 from sqlalchemy.exc import OperationalError
 
-from severian.application.anticipation import extract_trigger
 from severian.application.eventtime import extract_event_span, message_time
 from severian.application.markers import is_marker
 from severian.application.message_units import MESSAGE_UNIT_KIND
+from severian.application.reminderwords import person_wrote, reminder_trigger
 from severian.domain.models import PROGRAM, Scope, normalize_origin
 from severian.infrastructure.backfill_memory_sources import NoStore, writable_repository
 from severian.infrastructure.doctor import PrivateCopyError, default_scratch, readable_files
@@ -49,17 +50,19 @@ def plan_scope(
     repository: Any, scope: Scope, *, triggers: bool, event_time: bool
 ) -> tuple[dict[str, dict[str, Any]], dict[str, tuple[datetime, datetime | None]]]:
     """The triggers and event times this scope's active memories would be given (only where still empty)."""
-    said: dict[str, datetime] = {
-        o.id: message_time(o.source, o.created_at) for o in repository.list_observations(scope)
-    }
+    turns = {o.id: o for o in repository.list_observations(scope)}
+    said: dict[str, datetime] = {i: message_time(o.source, o.created_at) for i, o in turns.items()}
     planned_triggers: dict[str, dict[str, Any]] = {}
     planned_times: dict[str, tuple[datetime, datetime | None]] = {}
     for memory in repository.list_memories(scope):
         if memory.kind == MESSAGE_UNIT_KIND or is_marker(memory) or normalize_origin(memory.origin) == PROGRAM:
             continue
         text = _text(memory.content)
-        if triggers and memory.trigger is None:
-            found = extract_trigger(text)
+        if triggers and memory.trigger is None and person_wrote(memory.origin):
+            # The write path's rule: only what the person typed in one of the memory's own turns.
+            sources = (turns[i] for i in memory.source_observation_ids if i in turns)
+            planned = (reminder_trigger(memory.content, turn) for turn in sources)
+            found = next((trigger for trigger in planned if trigger is not None), None)
             if found is not None:
                 planned_triggers[memory.id] = found.model_dump(mode="json")
         if event_time and memory.occurred_at is None and memory.occurred_until is None:  # audit F19: never overwrite
