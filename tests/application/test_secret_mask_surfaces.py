@@ -183,10 +183,16 @@ def test_read_surfaces_mask_each_shape(kind: str, tmp_path: Path, monkeypatch: p
         _record(failures, "assemble_context", block, key)
         prefetched = main.prefetch("kayak", session_id="chat-1")
         _record(failures, "prefetch.context", prefetched, key)
-        if "Reminders:" not in prefetched:
-            failures.append("prefetch.reminders:missing")
+        # Only one plain line of the person's can become a reminder (``reminderwords``), so a key that spans lines
+        # (a private-key block) is never in one; every other shape must be masked there too.
+        reminds = "\n" not in key
+        if reminds != ("Reminders:" in prefetched):
+            failures.append("prefetch.reminders:missing" if reminds else "prefetch.reminders:unexpected")
         due = bundle.service.due(scope, message="kayak")
-        _record(failures, "due", "\n".join(item.content for item in due), key)
+        if reminds:
+            _record(failures, "due", "\n".join(item.content for item in due), key)
+        elif due:
+            failures.append("due:unexpected")
         worker = _provider(bundle, identity="worker", chat="worker-1", platform="kanban")
         briefing = worker.prefetch("kayak", session_id="worker-1")
         _record(failures, "worker_briefing", briefing, key)

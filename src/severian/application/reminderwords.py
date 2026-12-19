@@ -64,7 +64,9 @@ def _plain_line(seat: str) -> bool:
     """
     if not seat[:1].isalnum():
         return False
-    return all(char in " \n\r\t" or (char.isprintable() and not char.isspace()) for char in seat)
+    # One line only: a line break or a tab fails here with the other non-printing characters. Whatever the gateway
+    # puts in the person's seat (a quoted message, channel messages, a forwarded one) comes with a line break.
+    return all(char == " " or (char.isprintable() and not char.isspace()) for char in seat)
 
 
 def own_words(observation: Observation) -> str | None:

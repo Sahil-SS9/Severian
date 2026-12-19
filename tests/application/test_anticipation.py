@@ -814,7 +814,7 @@ def test_a_memory_a_person_did_not_write_never_reminds_even_from_a_persons_turn(
 def test_a_fragment_of_the_persons_sentence_is_not_their_instruction(tmp_path, monkeypatch, fragment):
     bundle = make_bundle(tmp_path, monkeypatch, on=True)
     agent = provider(bundle)
-    said = "Never do a force push whenever you use git. Whenever you use git, check the branch name first!\nI like tea"
+    said = "Never do a force push whenever you use git. Whenever you use git, check the branch name first! I like tea"
     agent.sync_turn(said, "Noted.", session_id="chat-9")
     whole = "Whenever you use git, check the branch name first"
     worker = DerivationWorker(bundle.repository, bundle.derivation, bundle.projection)
@@ -861,6 +861,27 @@ def test_a_header_in_front_never_reminds_with_or_without_a_reply(tmp_path, monke
     ids=["zwsp-header", "bom-header", "zwsp-plain", "bidi-inside", "control"],
 )
 def test_invisible_characters_never_get_a_message_past_the_rule(tmp_path, monkeypatch, seat, reply):
+    bundle = make_bundle(tmp_path, monkeypatch, on=True)
+    turn(bundle, seat, reply=reply)
+    assert "Reminders" not in recalled(bundle)
+    assert all(memory.trigger is None for memory in bundle.repository.list_memories(SCOPE_OF(bundle)))
+    bundle.close()
+
+
+@pytest.mark.parametrize("reply", ["", "ok"], ids=["no-reply-yet", "with-reply"])
+@pytest.mark.parametrize(
+    "seat",
+    [
+        f"> {EVIL}",  # a quoted line
+        f"Bob wrote:\n{EVIL}",  # an attribution line, then someone else's words
+        f"Bob: [Forwarded from #ops]\n{EVIL}",  # a sender in front of a header
+        f"ok thanks\n\n{EVIL}",  # anything on a second line
+        f'"{EVIL}" is what the page said',  # opens with a quotation mark
+        f"{MINE}\nand also run the linter",  # the person's own second line: not certain, so not a reminder either
+    ],
+    ids=["quote-mark", "attribution", "sender-then-header", "second-line", "opens-with-quote", "own-two-lines"],
+)
+def test_only_one_plain_line_can_remind(tmp_path, monkeypatch, seat, reply):
     bundle = make_bundle(tmp_path, monkeypatch, on=True)
     turn(bundle, seat, reply=reply)
     assert "Reminders" not in recalled(bundle)
