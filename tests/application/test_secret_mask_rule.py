@@ -1,6 +1,8 @@
 """Secret masking rule: one switch, one shape rule, rules only, idempotent."""
 from __future__ import annotations
 
+import base64
+
 import pytest
 
 from severian.application.secretmask import (
@@ -20,6 +22,11 @@ def _body(length: int, seed: int) -> str:
 
 def _upper(length: int, seed: int) -> str:
     return "".join(_UPPER[(seed * 5 + index * 11) % len(_UPPER)] for index in range(length))
+
+
+def _bot_first_part(seed: int) -> str:
+    """First part of a bot token: the unpadded base64 of a numeric bot id."""
+    return base64.b64encode(f"{1000000000000000000 + seed * 7919}".encode()).decode().rstrip("=")
 
 
 def _case(kind: str) -> tuple[str, str]:
@@ -52,7 +59,7 @@ def _case(kind: str) -> tuple[str, str]:
     if kind == "pypi":
         return "pypi-AgEI" + _body(40, seed), "pypi"
     if kind == "discord":
-        return f"{_body(26, seed)}.{_body(6, seed + 1)}.{_body(38, seed + 2)}", "discord"
+        return f"{_bot_first_part(seed)}.{_body(6, seed + 1)}.{_body(38, seed + 2)}", "discord"
     if kind == "bearer":
         return "Bearer " + _body(48, seed), "bearer"
     if kind == "jwt":
@@ -317,3 +324,46 @@ def test_bearer_followed_by_prose_is_not_masked(text: str, monkeypatch: pytest.M
 def test_bearer_tokens_with_a_letter_and_a_digit_still_match(token: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(SECRET_MASK_SWITCH, "1")
     assert mask_secrets(f"Bearer {token}") == f"Bearer {PLACEHOLDER}"
+
+
+# ---- fix round 1, item 5: the Discord shape needs a first part that is the base64 of a numeric bot id -------------
+
+def _discord_token(bot_id: str, seed: int = 50) -> str:
+    first = base64.b64encode(bot_id.encode()).decode().rstrip("=")
+    return f"{first}.{_body(6, seed)}.{_body(38, seed + 1)}"
+
+
+@pytest.mark.parametrize(
+    "bot_id", ["12345678901234567", "123456789012345678", "1234567890123456789", "12345678901234567890"]
+)
+def test_discord_token_with_a_numeric_bot_id_is_masked(bot_id: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(SECRET_MASK_SWITCH, "1")
+    token = _discord_token(bot_id)
+    shapes: list[str] = []
+    masked = mask_secrets(f"token {token} end", shapes=shapes)
+    assert masked == f"token {PLACEHOLDER} end"
+    assert shapes == ["discord"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "host internal-service-prod.github.ConfigurationManagerFactoryImpl1234",
+        "see organisation_service_layer.method.ConfigurationManagerFactoryImpl1234567",
+        "api-gateway-internal-prod.abcdef.ghijklmnopqrstuvwxyzABCDEFGHIJK",
+        "com.example.application.service.SomeVeryLongClassNameForTheHandler.method.ConfigurationManagerFactoryImpl",
+        "MTIzNDU2Nzg5MDEyMzQ1Njc4.abcdef.too-short-third",
+    ],
+)
+def test_dotted_names_are_not_discord_tokens(text: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(SECRET_MASK_SWITCH, "1")
+    shapes: list[str] = []
+    assert mask_secrets(text, shapes=shapes) == text
+    assert shapes == []
+
+
+def test_first_part_that_is_base64_of_a_non_number_is_not_a_discord_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(SECRET_MASK_SWITCH, "1")
+    first = base64.b64encode(b"hostname-of-the-server").decode().rstrip("=")
+    text = f"{first}.{_body(6, 3)}.{_body(38, 4)}"
+    assert mask_secrets(text) == text

@@ -8,6 +8,7 @@ with :data:`PLACEHOLDER`.
 """
 from __future__ import annotations
 
+import base64
 import os
 import re
 from collections.abc import Mapping
@@ -37,7 +38,7 @@ def _tail(minimum: int) -> str:
 _MASTER = re.compile(
     r"(?s:(?P<private_key>-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)))"
     r"|(?P<jwt>(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-]))"
-    r"|(?P<discord>(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{20,30}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,45}(?![A-Za-z0-9_-]))"
+    r"|(?P<discord>(?<![A-Za-z0-9_-])[MNO][A-Za-z0-9]{22,26}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,45}(?![A-Za-z0-9_-]))"
     r"|(?i:(?<![A-Za-z])bearer\s+(?P<bearer>(?=[A-Za-z0-9._~+/=-]*[A-Za-z])(?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=-]{16,}))"
     rf"|(?P<sk_proj>(?<![A-Za-z0-9_-])sk-proj-{_SK_TAIL})"
     rf"|(?P<sk_ant>(?<![A-Za-z0-9_-])sk-ant-{_SK_TAIL})"
@@ -136,14 +137,26 @@ def _could_be_secret(text: str) -> bool:
     return _has_discord(text)
 
 
+def _is_bot_id(first_part: str) -> bool:
+    """A real bot token's first part is the unpadded base64 of the bot's numeric id (17-20 digits)."""
+    try:
+        decoded = base64.b64decode(first_part + "=" * (-len(first_part) % 4), validate=True).decode("ascii")
+    except ValueError:
+        return False
+    return decoded.isdigit() and 17 <= len(decoded) <= 20
+
+
 def _selected_matches(text: str) -> list[tuple[int, int, str]]:
     """All non-overlapping matches, earliest first, then priority order at the same position."""
     if not _could_be_secret(text):
         return []
-    return [
-        (match.start(match.lastgroup or 0), match.end(), _LABELS[match.lastgroup or ""])
-        for match in _MASTER.finditer(text)
-    ]
+    selected: list[tuple[int, int, str]] = []
+    for match in _MASTER.finditer(text):
+        group = match.lastgroup or ""
+        if group == "discord" and not _is_bot_id(match.group().split(".", 1)[0]):
+            continue
+        selected.append((match.start(group), match.end(), _LABELS[group]))
+    return selected
 
 
 def mask_secrets(text: str, *, shapes: list[str] | None = None) -> str:

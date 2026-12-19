@@ -5,6 +5,7 @@ credentials belong in this file or its failure output.
 """
 from __future__ import annotations
 
+import base64
 import json
 from pathlib import Path
 from typing import Any, cast
@@ -41,6 +42,11 @@ def _upper(length: int, seed: int) -> str:
     return "".join(_UPPER[(seed * 5 + index * 11) % len(_UPPER)] for index in range(length))
 
 
+def _bot_first_part(seed: int) -> str:
+    """First part of a bot token: the unpadded base64 of a numeric bot id."""
+    return base64.b64encode(f"{1000000000000000000 + seed * 7919}".encode()).decode().rstrip("=")
+
+
 def _key_for(kind: str, seed: int) -> str:
     if kind == "sk-proj":
         return "sk-proj-" + _body(32, seed)
@@ -69,7 +75,7 @@ def _key_for(kind: str, seed: int) -> str:
     if kind == "pypi":
         return "pypi-AgEI" + _body(40, seed)
     if kind == "discord":
-        return f"{_body(26, seed)}.{_body(6, seed + 1)}.{_body(38, seed + 2)}"
+        return f"{_bot_first_part(seed)}.{_body(6, seed + 1)}.{_body(38, seed + 2)}"
     if kind == "bearer":
         return "Bearer " + _body(48, seed)
     if kind == "jwt":
