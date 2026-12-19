@@ -56,12 +56,23 @@ def _user_seat(observation: Observation) -> tuple[str | None, bool]:
     return body.strip() or None, is_turn
 
 
+def _plain_line(seat: str) -> bool:
+    """``seat`` opens with a letter or a digit and holds no invisible, control or formatting character.
+
+    A header opens with "[", a quotation with ">" or a quotation mark, and a zero-width space, a byte-order mark or a
+    direction override in front of either would hide it from a test for those characters alone.
+    """
+    if not seat[:1].isalnum():
+        return False
+    return all(char in " \n\r\t" or (char.isprintable() and not char.isspace()) for char in seat)
+
+
 def own_words(observation: Observation) -> str | None:
     """What the person typed in this turn, when that is certain; else ``None`` (see the module text)."""
     if not person_wrote(observation.origin) or observation.revision_of_id is not None:
         return None
     seat, is_turn = _user_seat(observation)
-    if seat is None or seat.startswith("["):
+    if seat is None or not _plain_line(seat):
         return None
     # ``user_text`` knows Hermes's own notices and the program platforms: it must agree this is the person speaking.
     # (A saved note with no turn number is not a conversation turn to it, so there the seat itself is the test.)

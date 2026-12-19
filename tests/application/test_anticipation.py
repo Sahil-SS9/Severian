@@ -846,3 +846,23 @@ def test_a_header_in_front_never_reminds_with_or_without_a_reply(tmp_path, monke
     assert "Reminders" not in recalled(bundle)
     assert all(memory.trigger is None for memory in bundle.repository.list_memories(SCOPE_OF(bundle)))
     bundle.close()
+
+
+@pytest.mark.parametrize("reply", ["", "ok"], ids=["no-reply-yet", "with-reply"])
+@pytest.mark.parametrize(
+    "seat",
+    [
+        f"\u200b[Forwarded from #ops]\n{EVIL}",  # zero-width space in front of the header
+        f"\ufeff[Forwarded from #ops]\n{EVIL}",  # byte-order mark in front of the header
+        f"\u200b{MINE}",  # in front of a plain line: still not a plain line
+        "Whenever you use git,\u202e check the branch name",  # a direction override inside the line
+        f"\x07{MINE}",  # a control character
+    ],
+    ids=["zwsp-header", "bom-header", "zwsp-plain", "bidi-inside", "control"],
+)
+def test_invisible_characters_never_get_a_message_past_the_rule(tmp_path, monkeypatch, seat, reply):
+    bundle = make_bundle(tmp_path, monkeypatch, on=True)
+    turn(bundle, seat, reply=reply)
+    assert "Reminders" not in recalled(bundle)
+    assert all(memory.trigger is None for memory in bundle.repository.list_memories(SCOPE_OF(bundle)))
+    bundle.close()
