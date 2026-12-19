@@ -106,9 +106,10 @@ network call. With the switch on, saving a turn with a match writes one `secret.
 observation id and shape names only (never the text or its last four characters).
 
 Masking is deliberately **not** applied to the canonical store itself, its FTS/vector indexes, export/import or
-snapshots, the audit log, or operator CLI commands that already print stored text. Those remain raw by owner
-decision; purge stays a separate manual operation. With the switch unset every surface is byte-identical to the
-previous release.
+snapshots, the audit log, or operator CLI commands that print stored text directly. Those remain raw by owner
+decision. The exception is `severian search`: it goes through the same service call as the agent surfaces, so it is
+masked when the switch is set in that shell. Purge stays a separate manual operation. With the switch unset every
+surface is byte-identical to the previous release.
 
 ## Phase 2 isolation gate
 

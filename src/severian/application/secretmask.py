@@ -1,10 +1,10 @@
 """Mask key-shaped secrets wherever memory text leaves the store for an agent or model.
 
 Switch: ``SEVERIAN_MASK_SECRETS`` (off by default).  One rule, rules only, no model and no network.
-The canonical row, raw evidence, indexes, exports/snapshots, audit log and operator CLI that already
-prints stored text are deliberately left unmasked; masking happens only at the boundary where text
-is handed to an agent or a model.  ``mask_secrets`` is idempotent and replaces every selected match
-with :data:`PLACEHOLDER`.
+The canonical row, raw evidence, indexes, exports/snapshots, audit log and operator CLI commands that
+print stored text directly are deliberately left unmasked (``severian search`` shares the service call,
+so the switch masks it); masking happens only at the boundary where text is handed to an agent or a
+model.  ``mask_secrets`` is idempotent and replaces every selected match with :data:`PLACEHOLDER`.
 """
 from __future__ import annotations
 

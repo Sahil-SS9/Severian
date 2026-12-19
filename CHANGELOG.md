@@ -11,7 +11,9 @@ variables; see the Configuration table in the [README](README.md).
   context block (including reminders and the worker briefing), Hermes/MCP/HTTP search and fetch results, shared
   search, and the write-time model inputs of the facts extractor, truth resolution, cue generation, dream writer
   and optional episode summariser. The stored row, raw evidence and indexes are untouched; export/import,
-  snapshots, the audit log and operator CLI output stay unmasked. Saving a turn with a match writes one
+  snapshots and the audit log stay unmasked, and so does operator CLI output that prints stored text directly;
+  `severian search` goes through the same service call as the agent surfaces, so it is masked when the switch is
+  set in that shell. Saving a turn with a match writes one
   `secret.detected` audit row with the observation id and shape names only. Off is byte-identical.
 
 ## [0.6.11] - 2026-12-15
