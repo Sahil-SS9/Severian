@@ -5,6 +5,17 @@ variables; see the Configuration table in the [README](README.md).
 
 ## [Unreleased]
 
+### Security
+- **Only a person's own words can become a reminder** (`SEVERIAN_ANTICIPATION`, off by default). A reminder is handed
+  to the agent as "instructions you were given earlier", yet any saved text that read like an instruction for later
+  ("next time you use git, ...") could become one: an assistant's reply, a tool's output, a finding, an unlabelled row,
+  and the assistant's half of a person's turn. Only program-written memories were left out. Now a reminder trigger is
+  read from what the person said in a turn labelled `person` and from nothing else, a reminder is shown without the
+  assistant's reply, and a trigger already saved on a memory a person did not write is never due. With the switch
+  off nothing changes. With it on, rows saved before origin labels existed (unlabelled) no longer remind until
+  `severian label-origins --apply` has labelled them, and memories derived while it was on keep their old trigger
+  field (it is ignored unless a person wrote them). No misuse is known; no bot in the maintainer's fleet sets the switch.
+
 ## [0.6.11] - 2026-12-15
 
 ### Security

@@ -19,7 +19,14 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from severian.application.anticipation import MAX_REMINDERS, DueContext, anticipation_enabled, match_due
+from severian.application.anticipation import (
+    MAX_REMINDERS,
+    DueContext,
+    anticipation_enabled,
+    match_due,
+    person_wrote,
+    persons_part,
+)
 from severian.application.conflicts import conflict_note, conflict_notes_enabled
 from severian.application.context_v2 import (
     ContextItem,
@@ -594,15 +601,18 @@ class MemoryService:
     ) -> list[DueView]:
         """Instructions-for-later whose trigger matches the current tool, path, repo or message.
 
-        At most two (``MAX_REMINDERS``), oldest first. Empty when anticipation is switched off or
-        nothing fits; reads only the memories that carry a trigger, never the whole store.
+        At most two (``MAX_REMINDERS``), oldest first, and only what a person wrote, shown without the assistant's
+        reply. Empty when anticipation is switched off or nothing fits; reads only the memories that carry a trigger,
+        never the whole store.
         """
         if not self._anticipation:
             return []
         context = DueContext(tool=tool, path=path, repo=repo, message=message)
-        candidates = [m for m in self._repository.list_trigger_memories(scope) if not program_hidden(m)]  # M-2
+        # Only a person's own words: a reminder is shown as an instruction (this also covers M-2's program rule, and a
+        # trigger saved on an assistant's or a tool's memory before derivation applied the same rule).
+        candidates = [m for m in self._repository.list_trigger_memories(scope) if person_wrote(m.origin)]
         return [
-            DueView(memory.id, memory.content, tuple(memory.source_observation_ids))
+            DueView(memory.id, persons_part(memory.content), tuple(memory.source_observation_ids))
             for memory in match_due(candidates, context, limit=limit)
         ]
 

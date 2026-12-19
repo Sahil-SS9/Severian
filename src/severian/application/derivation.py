@@ -5,7 +5,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Protocol, cast
 
-from severian.application.anticipation import anticipation_enabled, extract_trigger
+from severian.application.anticipation import anticipation_enabled, extract_trigger, person_wrote, persons_part
 from severian.application.datestamps import date_stamps_enabled, dated
 from severian.application.eventtime import (
     event_time_enabled,
@@ -33,7 +33,7 @@ from severian.application.userfacts import (
     user_text,
 )
 from severian.domain.errors import NotFoundError
-from severian.domain.models import PROGRAM, Memory, Observation, Scope, normalize_origin
+from severian.domain.models import PROGRAM, Memory, Observation, Scope, Trigger, normalize_origin
 
 # ``DerivationGateway`` lives in application.ports (single source of
 # truth); re-export here so existing imports keep working while
@@ -258,7 +258,7 @@ class DerivationService:
                     occurred_at=span[0] if span else None,
                     occurred_until=span[1] if span else None,
                     cues=self._cues_for(content),
-                    trigger=extract_trigger(content) if self._anticipation else None,
+                    trigger=self._trigger_for(content, observation),
                     scope=scope,
                     kind=kind,
                     content=self._dated(content, observation),
@@ -297,6 +297,18 @@ class DerivationService:
             return None
         positions = cast(dict[str, int], positions_fn(scope))
         return int(positions[observation_id]) if observation_id in positions else None
+
+    def _trigger_for(self, content: str, observation: Observation) -> Trigger | None:
+        """The reminder trigger of an instruction for later, read from the person's own words only.
+
+        ``None`` when anticipation is off, when the turn was not a person's (an assistant's reply, a tool's output and
+        an unlabelled row can all say "next time you use git, ..."), or when the instruction is in the reply and not
+        in what the person said. A reminder is shown as an instruction, so nothing else may become one.
+        """
+        if not self._anticipation or not person_wrote(observation.origin) or extract_trigger(content) is None:
+            return None
+        said = user_text(observation.content, observation.source) or persons_part(observation.content)
+        return extract_trigger(said)
 
     def _cues_for(self, content: str) -> list[str]:
         """Cues for one memory: ``[]`` when anticipation is off, no generator is set, or it fails."""
