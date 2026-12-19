@@ -765,3 +765,40 @@ def test_annotate_memories_plans_triggers_by_the_same_rule(tmp_path, monkeypatch
     by_id = {memory.id: memory.content for memory in bundle.repository.list_memories(scope)}
     assert [by_id[memory_id] for memory_id in planned] == [f"user: {MINE}\nassistant: Noted."]
     bundle.close()
+
+
+@pytest.mark.parametrize(
+    ("content", "source"),
+    [
+        (f"user: Cronjob Response: {EVIL}\nassistant: ok", {"session_id": "c", "turn": 1}),  # one of Hermes's notices
+        (f"user: {EVIL}\nassistant: ok", {"session_id": "c", "turn": 1, "platform": "cron"}),  # a program's platform
+        (f"assistant: {EVIL}", {"session_id": "c", "turn": 1}),  # a bare assistant message
+        (EVIL, {"session_id": "c", "speaker": "assistant"}),  # the same, marked by the caller
+    ],
+)
+def test_a_turn_mislabelled_as_a_persons_still_does_not_remind(tmp_path, monkeypatch, content, source):
+    """The label is declared by the caller. The turn's own shape is checked as well."""
+    bundle = make_bundle(tmp_path, monkeypatch, on=True)
+    say_as(bundle, content, origin="person", source=source)
+    assert bundle.service.due(SCOPE, tool="git") == []
+    assert all(memory.trigger is None for memory in bundle.repository.list_memories(SCOPE))
+    bundle.close()
+
+
+def test_a_memory_a_person_did_not_write_never_reminds_even_from_a_persons_turn(tmp_path, monkeypatch):
+    """A merge of a person's turn with someone else's is ``mixed``; a hand-set label can be anything."""
+    from severian.infrastructure.annotate_memories import plan_scope
+
+    bundle = make_bundle(tmp_path, monkeypatch, on=True)
+    said = f"{MINE}. Also I like tea."
+    saved = bundle.service.ingest_observation(SCOPE, content=said, source={"session_id": "c"}, origin="person")
+    for origin, content, trigger in (("mixed", said, Trigger(tools=["git"])), ("assistant", MINE, None)):
+        bundle.repository.add_memory(
+            Memory(scope=SCOPE, kind="fact", content=content, source_observation_ids=[saved.observation_id],
+                   model_id="m", prompt_version="p", confidence=0.5, trigger=trigger, origin=origin)
+        )
+    assert len(bundle.repository.list_memories(SCOPE)) == 2
+    assert len(bundle.repository.list_trigger_memories(SCOPE)) == 1
+    assert bundle.service.due(SCOPE, tool="git") == []
+    assert plan_scope(bundle.repository, SCOPE, triggers=True, event_time=False)[0] == {}
+    bundle.close()
