@@ -367,3 +367,26 @@ def test_first_part_that_is_base64_of_a_non_number_is_not_a_discord_token(monkey
     first = base64.b64encode(b"hostname-of-the-server").decode().rstrip("=")
     text = f"{first}.{_body(6, 3)}.{_body(38, 4)}"
     assert mask_secrets(text) == text
+
+
+def test_first_part_starting_like_a_bot_id_but_not_all_digits_is_not_a_discord_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(SECRET_MASK_SWITCH, "1")
+    for decoded in ("1234567890123456789x", "12345678901234x678", "1234567890123456789 "):
+        first = base64.b64encode(decoded.encode()).decode().rstrip("=")
+        assert first[0] in "MNO"
+        text = f"{first}.{_body(6, 3)}.{_body(38, 4)}"
+        assert mask_secrets(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "bearer 123456789012345678901234567890",
+        "Bearer\t0000000000000000000000000",
+    ],
+)
+def test_bearer_followed_by_digits_only_is_not_masked(text: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(SECRET_MASK_SWITCH, "1")
+    assert mask_secrets(text) == text
