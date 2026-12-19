@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from severian.application.noredirect import open_without_redirects
+from severian.application.secretmask import mask_secrets
 from severian.domain.models import ASSISTANT, PERSON, PROGRAM, UNKNOWN_ORIGIN
 
 _log = logging.getLogger(__name__)
@@ -711,7 +712,9 @@ class FactExtractor:
     def _request(
         self, messages: list[str], *, room: int, nudge: bool = False, rescue: bool = False
     ) -> dict[int, list[str]]:
-        numbered = "\n".join(f"[{number}] {text[:MAX_MESSAGE_CHARS]}" for number, text in enumerate(messages, 1))
+        numbered = "\n".join(
+            f"[{number}] {mask_secrets(text)[:MAX_MESSAGE_CHARS]}" for number, text in enumerate(messages, 1)
+        )
         if nudge:
             numbered += f"\n\n{JSON_ONLY}"
         payload = self._send(

@@ -26,6 +26,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from severian.application.ports import CanonicalRepository
+from severian.application.secretmask import mask_secrets
 from severian.application.visibility import program_written
 from severian.domain.models import Memory, Observation, Scope, inherited_origin
 
@@ -150,7 +151,9 @@ class EpisodeService:
             summarize = getattr(gateway, "summarize", None)
             if summarize is None:
                 return deterministic
-            result = summarize("\n".join(obs.content for obs in observations), policy=dict(policy or {}))
+            result = summarize(
+                mask_secrets("\n".join(obs.content for obs in observations)), policy=dict(policy or {})
+            )
             if isinstance(result, str) and result.strip():
                 return result.strip()[:budget]
             return deterministic

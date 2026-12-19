@@ -31,6 +31,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from severian.application.secretmask import mask_secrets
+
 _log = logging.getLogger(__name__)
 
 DEFAULT_DREAM_URL = "http://127.0.0.1:8091/v1/chat/completions"
@@ -203,7 +205,9 @@ class DreamWriter:
 
     def _call(self, batch: list[str], *, room: int = 1, nudge: bool = False) -> list[str | None]:
         self.stats.calls += 1
-        numbered = "\n".join(f"[{index}] {text[:MAX_INPUT_CHARS]}" for index, text in enumerate(batch, 1))
+        numbered = "\n".join(
+            f"[{index}] {mask_secrets(text)[:MAX_INPUT_CHARS]}" for index, text in enumerate(batch, 1)
+        )
         if nudge:
             numbered += "\n\nReply with only the JSON object described above: no prose, no list."
         body = json.dumps(

@@ -24,6 +24,7 @@ from severian.application.originlabels import DATA_HEADER, context_origin_enable
 from severian.application.ports import CanonicalRepository, LexicalIndex
 from severian.application.projections import VectorProjection
 from severian.application.replytrim import asks_what_was_said, fit_contents
+from severian.application.secretmask import mask_secrets, secret_masking_enabled
 from severian.application.sufficiency import sufficiency_enabled, sufficiency_note
 from severian.application.visibility import program_hidden
 from severian.domain.errors import NotFoundError
@@ -757,7 +758,16 @@ class RetrievalService:
             all_results.values(),
             key=lambda item: (-item.fused_score, item.memory.content, item.memory.id),
         )
-        return ranked[:limit]
+        selected = ranked[:limit]
+        if not secret_masking_enabled():
+            return selected
+        return [
+            replace(
+                hit,
+                memory=hit.memory.model_copy(update={"content": mask_secrets(hit.memory.content)}),
+            )
+            for hit in selected
+        ]
 
 
 class ContextAssembler:

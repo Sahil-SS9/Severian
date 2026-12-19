@@ -36,6 +36,7 @@ from severian.application.factslots import (
     user_words,
 )
 from severian.application.noredirect import open_without_redirects
+from severian.application.secretmask import mask_secrets
 from severian.application.userfacts import FACT_KIND
 from severian.application.visibility import program_written
 from severian.domain.errors import NotFoundError
@@ -157,6 +158,7 @@ def _related_words(a: set[str] | frozenset[str], b: set[str] | frozenset[str]) -
 
 
 def build_prompt(new_text: str, candidates: Sequence[Candidate]) -> str:
+    masked_new = mask_secrets(new_text)
     lines = [
         "You compare a NEW fact with saved facts about the same person.",
         "For each saved fact decide:",
@@ -165,11 +167,12 @@ def build_prompt(new_text: str, candidates: Sequence[Candidate]) -> str:
         "When unsure, answer add.",
         'Reply with JSON only: {"decisions": [{"n": 1, "decision": "replace"}]}',
         "",
-        f"NEW: {user_words(new_text) or new_text}",
+        f"NEW: {user_words(masked_new) or masked_new}",
         "SAVED:",
     ]
     for index, candidate in enumerate(candidates, start=1):
-        lines.append(f"[{index}] {user_words(candidate.text) or candidate.text}")
+        text = mask_secrets(candidate.text)
+        lines.append(f"[{index}] {user_words(text) or text}")
     return "\n".join(lines)
 
 
@@ -241,6 +244,7 @@ class ResolutionModel:
         )
 
     def __call__(self, prompt: str) -> str:
+        prompt = mask_secrets(prompt)
         self.calls += 1
         body: dict[str, Any] = {
             "messages": [{"role": "user", "content": prompt}],

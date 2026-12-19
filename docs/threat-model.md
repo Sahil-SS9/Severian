@@ -96,6 +96,21 @@ Retention, expiry, legal hold, deletion and export operate on canonical IDs. Del
 - **PostgreSQL on-disk history.** The scrubbing UPDATE writes new row versions; the old ones remain as dead tuples until a `VACUUM`. An ordinary `VACUUM` does not rewrite pages in place — only `VACUUM FULL` rewrites the heap — and WAL archives may still hold old images. `severian purge` prints the operator command and does not run it.
 - **A whole-host claim.** "Physically purged" is therefore never asserted. The accurate statement is "removed from this store and its index files, with the backups and the PostgreSQL caveats listed here".
 
+## Secret masking and the store boundary
+
+`SEVERIAN_MASK_SECRETS` (**off by default**) masks high-certainty key-shaped text with `[key hidden]` wherever
+memory text is handed to an agent or a model: the context block, reminders, worker briefing, Hermes/MCP/HTTP
+search and fetch results, shared search, task-progress responses, and the model inputs of the facts extractor, truth resolution, cue
+generation, dream writer and optional episode summariser. The rule is rules-only, idempotent and has no model or
+network call. With the switch on, saving a turn with a match writes one `secret.detected` audit row carrying the
+observation id and shape names only (never the text or its last four characters).
+
+Masking is deliberately **not** applied to the canonical store itself, its FTS/vector indexes, export/import or
+snapshots, the audit log, or operator CLI commands that print stored text directly. Those remain raw by owner
+decision. The exception is `severian search`: it goes through the same service call as the agent surfaces, so it is
+masked when the switch is set in that shell. Purge stays a separate manual operation. With the switch unset every
+surface is byte-identical to the previous release.
+
 ## Phase 2 isolation gate
 
 No customer activation until tests prove:
