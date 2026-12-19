@@ -11,7 +11,9 @@ that can be told with certainty. Anything else gets no reminder (fail closed):
 * a user seat that opens with a bracketed header. The gateway puts the message replied to and recent channel messages
   in front of what the person typed, each under such a header, and their text is inserted as it was written: a quoted
   message can close its own quote, and a channel member can type the "[New message]" line. Until the gateway passes
-  the person's own message separately, a reply or a message with channel context does not remind.
+  the person's own message separately, a reply or a message with channel context does not remind;
+* a memory a model wrote in its own words, or took from the reply: only the whole turn, or a memory whose text is
+  found word for word in what the person typed, can carry a trigger.
 
 Derivation and ``MemoryService.due`` both go through :func:`reminder_text`, so a trigger saved by an older release or
 set by hand is checked again when it is read.
@@ -74,9 +76,16 @@ def _plain(text: str) -> str:
 def reminder_text(memory_content: str, observation: Observation) -> str | None:
     """The text a memory of this turn may remind with, or ``None`` when it may not remind at all."""
     words = own_words(observation)
-    if words is None or extract_trigger(memory_content) is None:
+    if words is None:
         return None
-    return words if extract_trigger(words) is not None else None
+    text = _plain(memory_content)
+    if text == _plain(observation.content):  # the memory is the whole turn: remind with the person's half of it
+        candidate = words
+    elif text and text in _SPACE.sub(" ", words):  # the person's own sentence, word for word
+        candidate = text
+    else:  # a model's wording, or something lifted from the reply: not what the person typed
+        return None
+    return candidate if extract_trigger(candidate) is not None else None
 
 
 def reminder_trigger(memory_content: str, observation: Observation) -> Trigger | None:

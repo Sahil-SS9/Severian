@@ -709,3 +709,45 @@ def test_an_agents_correction_never_becomes_a_reminder(tmp_path, monkeypatch):
     assert "Reminders" not in recalled(bundle)
     assert all(memory.trigger is None for memory in bundle.repository.list_memories(scope))
     bundle.close()
+
+
+class ManyCandidates:
+    """A model deriver: several memories from one turn, some in its own words, one lifted from the reply."""
+
+    model_id = "test-model"
+    prompt_version = "test"
+
+    def __init__(self, *extra: str) -> None:
+        self._extra = extra
+
+    def derive(self, content: str, *, policy=None):
+        return [{"kind": "fact", "content": text, "confidence": 0.5} for text in (content, *self._extra)]
+
+
+def test_with_a_model_deriver_only_the_persons_own_sentence_gets_the_trigger(tmp_path, monkeypatch):
+    bundle = make_bundle(tmp_path, monkeypatch, on=True)
+    agent = provider(bundle)
+    agent.sync_turn(f"{MINE}. Also I like tea.", f"Noted. {EVIL}", session_id="chat-9")
+    deriver = ManyCandidates(MINE, EVIL, "Whenever the user works with git they want the branch name checked first")
+    worker = DerivationWorker(bundle.repository, bundle.derivation, bundle.projection)
+    assert worker.drain(gateway=deriver).failed == 0
+    memories = bundle.repository.list_memories(SCOPE_OF(bundle))
+    assert len(memories) == 4
+    with_trigger = {memory.content for memory in memories if memory.trigger is not None}
+    whole_turn = next(memory.content for memory in memories if memory.content.startswith("user:"))
+    assert with_trigger == {MINE, whole_turn}  # not the reply's sentence, not the model's rewording
+    due = [item.content for item in bundle.service.due(SCOPE_OF(bundle), tool="git")]
+    assert due == [f"{MINE}. Also I like tea.", MINE]
+    assert all(EVIL not in item.content for item in bundle.service.due(SCOPE_OF(bundle), tool="git"))
+    bundle.close()
+
+
+def test_a_candidate_that_is_not_an_instruction_gets_no_trigger_from_its_turn(tmp_path, monkeypatch):
+    bundle = make_bundle(tmp_path, monkeypatch, on=True)
+    agent = provider(bundle)
+    agent.sync_turn(f"{MINE}. Also I like tea.", "Noted.", session_id="chat-9")
+    worker = DerivationWorker(bundle.repository, bundle.derivation, bundle.projection)
+    assert worker.drain(gateway=ManyCandidates("Also I like tea")).failed == 0
+    tea = next(m for m in bundle.repository.list_memories(SCOPE_OF(bundle)) if m.content == "Also I like tea")
+    assert tea.trigger is None
+    bundle.close()
