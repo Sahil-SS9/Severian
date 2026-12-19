@@ -24,8 +24,6 @@ from severian.application.anticipation import (
     DueContext,
     anticipation_enabled,
     match_due,
-    person_wrote,
-    persons_part,
 )
 from severian.application.conflicts import conflict_note, conflict_notes_enabled
 from severian.application.context_v2 import (
@@ -54,6 +52,7 @@ from severian.application.note_listing import note_listing, note_page
 from severian.application.ports import CanonicalRepository, LexicalIndex, TaskNotePages, TaskNoteRepository
 from severian.application.projections import ProjectionCoordinator
 from severian.application.purge import PurgePlan, PurgeReport
+from severian.application.reminderwords import person_wrote, reminder_text
 from severian.application.replytrim import reply_trim_enabled
 from severian.application.rerank import Reranker, rerank_pool, reranked
 from severian.application.retrieval import (
@@ -647,20 +646,41 @@ class MemoryService:
     ) -> list[DueView]:
         """Instructions-for-later whose trigger matches the current tool, path, repo or message.
 
-        At most two (``MAX_REMINDERS``), oldest first, and only what a person wrote, shown without the assistant's
-        reply. Empty when anticipation is switched off or nothing fits; reads only the memories that carry a trigger,
-        never the whole store.
+        At most two (``MAX_REMINDERS``), oldest first, and only what a person typed, shown as their own words. Empty
+        when anticipation is switched off or nothing fits; reads only the memories that carry a trigger, never the
+        whole store.
         """
         if not self._anticipation:
             return []
         context = DueContext(tool=tool, path=path, repo=repo, message=message)
-        # Only a person's own words: a reminder is shown as an instruction (this also covers M-2's program rule, and a
-        # trigger saved on an assistant's or a tool's memory before derivation applied the same rule).
-        candidates = [m for m in self._repository.list_trigger_memories(scope) if person_wrote(m.origin)]
+        # Only what a person typed (``reminderwords``): a reminder is shown as an instruction. The rule is applied again
+        # here, so a trigger saved by an older release, by hand or on someone else's words is never due (this also
+        # covers M-2's program rule).
+        shown: dict[str, str] = {}
+        candidates: list[Memory] = []
+        for memory in self._repository.list_trigger_memories(scope):
+            text = self._reminder_text(scope, memory)
+            if text is not None:
+                shown[memory.id] = text
+                candidates.append(memory)
         return [
-            DueView(memory.id, mask_secrets(persons_part(memory.content)), tuple(memory.source_observation_ids))
+            DueView(memory.id, mask_secrets(shown[memory.id]), tuple(memory.source_observation_ids))
             for memory in match_due(candidates, context, limit=limit)
         ]
+
+    def _reminder_text(self, scope: Scope, memory: Memory) -> str | None:
+        """What ``memory`` may remind with: the person's own words from one of its turns, or ``None``."""
+        if not person_wrote(memory.origin):
+            return None
+        for observation_id in memory.source_observation_ids:
+            try:
+                observation = self._repository.get_observation(scope, observation_id)
+            except NotFoundError:
+                continue
+            text = reminder_text(memory.content, observation)
+            if text is not None:
+                return text
+        return None
 
     def search(
         self,

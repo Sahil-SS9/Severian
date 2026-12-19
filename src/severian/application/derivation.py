@@ -5,7 +5,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Protocol, cast
 
-from severian.application.anticipation import anticipation_enabled, extract_trigger, person_wrote, persons_part
+from severian.application.anticipation import anticipation_enabled
 from severian.application.datestamps import date_stamps_enabled, dated
 from severian.application.eventtime import (
     event_time_enabled,
@@ -22,6 +22,7 @@ from severian.application.ports import (
 from severian.application.ports import (
     DerivationGateway as DerivationGateway,
 )
+from severian.application.reminderwords import reminder_trigger
 from severian.application.secretmask import mask_secrets
 from severian.application.truthresolution import TruthResolver
 from severian.application.userfacts import (
@@ -300,16 +301,8 @@ class DerivationService:
         return int(positions[observation_id]) if observation_id in positions else None
 
     def _trigger_for(self, content: str, observation: Observation) -> Trigger | None:
-        """The reminder trigger of an instruction for later, read from the person's own words only.
-
-        ``None`` when anticipation is off, when the turn was not a person's (an assistant's reply, a tool's output and
-        an unlabelled row can all say "next time you use git, ..."), or when the instruction is in the reply and not
-        in what the person said. A reminder is shown as an instruction, so nothing else may become one.
-        """
-        if not self._anticipation or not person_wrote(observation.origin) or extract_trigger(content) is None:
-            return None
-        said = user_text(observation.content, observation.source) or persons_part(observation.content)
-        return extract_trigger(said)
+        """The reminder trigger of an instruction for later; ``None`` unless the person typed it (``reminderwords``)."""
+        return reminder_trigger(content, observation) if self._anticipation else None
 
     def _cues_for(self, content: str) -> list[str]:
         """Cues for one memory: ``[]`` when anticipation is off, no generator is set, or it fails."""

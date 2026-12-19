@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from severian.application.secretmask import mask_secrets
-from severian.domain.models import PERSON, Memory, Trigger, normalize_origin
+from severian.domain.models import Memory, Trigger
 
 _log = logging.getLogger(__name__)
 DEFAULT_CUE_MODEL = "active:aux"  # a Turbofit alias; "local" is rejected with HTTP 400
@@ -45,8 +45,6 @@ __all__ = [
     "clean_cues",
     "extract_trigger",
     "match_due",
-    "person_wrote",
-    "persons_part",
 ]
 
 MAX_CUES = 3
@@ -355,23 +353,6 @@ def extract_trigger(content: str) -> Trigger | None:
             keywords.append(word)
     trigger = Trigger(tools=tools[:4], paths=paths[:4], repos=repos[:2], keywords=keywords[:6])
     return None if trigger.is_empty else trigger
-
-
-# -- whose words ----------------------------------------------------------------------------
-#
-# A reminder is handed to the agent as an instruction it was given earlier. Everything else Severian recalls is handed
-# over as data, never as instructions, so this one surface holds only what a person said: never an assistant's reply,
-# a tool's output, a program's notice, or a row nobody labelled.
-
-
-def person_wrote(origin: object) -> bool:
-    """``True`` only for the ``person`` label. Assistant, tool, program, mixed, unknown and unlabelled are all no."""
-    return normalize_origin(origin) == PERSON
-
-
-def persons_part(content: str) -> str:
-    """A saved turn without the assistant's reply (``user: X\\nassistant: Y`` -> ``user: X``); other text as it is."""
-    return content.split("\nassistant:", 1)[0].rstrip()
 
 
 # -- due ------------------------------------------------------------------------------------

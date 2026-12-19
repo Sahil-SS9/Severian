@@ -1,0 +1,83 @@
+"""Whose words a reminder may be made of.
+
+A reminder is handed to the agent as "instructions you were given earlier". Everything else Severian recalls is handed
+over as data, never as instructions, so this one surface holds only what a person typed themselves, and only where
+that can be told with certainty. Anything else gets no reminder (fail closed):
+
+* a turn nobody labelled as a person's;
+* a program's turn, a bare assistant message, the assistant's reply inside a person's turn;
+* a user seat that opens with a bracketed header. The gateway puts the message replied to and recent channel messages
+  in front of what the person typed, each under such a header, and their text is inserted as it was written: a quoted
+  message can close its own quote, and a channel member can type the "[New message]" line. Until the gateway passes
+  the person's own message separately, a reply or a message with channel context does not remind.
+
+Derivation and ``MemoryService.due`` both go through :func:`reminder_text`, so a trigger saved by an older release or
+set by hand is checked again when it is read.
+"""
+
+from __future__ import annotations
+
+import re
+
+from severian.application.anticipation import extract_trigger
+from severian.application.userfacts import user_text
+from severian.domain.models import PERSON, Observation, Trigger, normalize_origin
+
+__all__ = ["own_words", "person_wrote", "reminder_text", "reminder_trigger"]
+
+_LABEL = re.compile(r"^\[[^\]\n]{1,80}\][ \t]*")  # a saved turn's own date label
+_SPACE = re.compile(r"\s+")
+
+
+def person_wrote(origin: object) -> bool:
+    """``True`` only for the ``person`` label. Assistant, tool, program, mixed, unknown and unlabelled are all no."""
+    return normalize_origin(origin) == PERSON
+
+
+def _user_seat(observation: Observation) -> tuple[str | None, bool]:
+    """The user's half of a saved turn, and whether it was saved as a conversation turn.
+
+    ``user: X\\nassistant: Y`` gives ``X``; a turn with no reply yet gives all of it.
+    """
+    body = _LABEL.sub("", observation.content, count=1).strip()
+    if body.startswith("assistant:") or observation.source.get("speaker") == "assistant":
+        return None, True
+    is_turn = observation.source.get("turn") is not None
+    if body.startswith("user:"):
+        is_turn = True
+        body = body[len("user:") :]
+        cut = body.find("\nassistant:")  # the reply starts a line; "assistant:" inside the person's line is theirs
+        body = body if cut < 0 else body[:cut]
+    return body.strip() or None, is_turn
+
+
+def own_words(observation: Observation) -> str | None:
+    """What the person typed in this turn, when that is certain; else ``None`` (see the module text)."""
+    if not person_wrote(observation.origin):
+        return None
+    seat, is_turn = _user_seat(observation)
+    if seat is None or seat.startswith("["):
+        return None
+    # ``user_text`` knows Hermes's own notices and the program platforms: it must agree this is the person speaking.
+    # (A saved note with no turn number is not a conversation turn to it, so there the seat itself is the test.)
+    if is_turn and user_text(observation.content, observation.source) != seat:
+        return None
+    return seat
+
+
+def _plain(text: str) -> str:
+    return _SPACE.sub(" ", _LABEL.sub("", text, count=1)).strip()
+
+
+def reminder_text(memory_content: str, observation: Observation) -> str | None:
+    """The text a memory of this turn may remind with, or ``None`` when it may not remind at all."""
+    words = own_words(observation)
+    if words is None or extract_trigger(memory_content) is None:
+        return None
+    return words if extract_trigger(words) is not None else None
+
+
+def reminder_trigger(memory_content: str, observation: Observation) -> Trigger | None:
+    """The trigger for a memory of this turn, read from the person's own words only."""
+    text = reminder_text(memory_content, observation)
+    return extract_trigger(text) if text is not None else None
