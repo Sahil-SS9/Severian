@@ -57,6 +57,8 @@ def _user_seat(observation: Observation) -> tuple[str | None, bool]:
     if body.startswith("user:"):
         is_turn = True
         body = body[len("user:") :]
+        if body.count("\nassistant:") > 1 or "\nuser:" in body:
+            return None, True  # a role line typed inside the message: where the person's words end is a guess
         cut = body.find("\nassistant:")  # the reply starts a line; "assistant:" inside the person's line is theirs
         body = body if cut < 0 else body[:cut]
     return body.strip() or None, is_turn
