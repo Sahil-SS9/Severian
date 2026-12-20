@@ -1397,3 +1397,44 @@ def test_reminder_authors_parses_a_comma_separated_list() -> None:
     assert reminder_authors({}) == frozenset()
     assert reminder_authors({"SEVERIAN_REMINDER_AUTHORS": " 42 , 77,, "}) == frozenset({"42", "77"})
     assert reminder_authors({"SEVERIAN_REMINDER_AUTHORS": ""}) == frozenset()
+
+
+# -- addendum 1: host-redacted text and voice transcripts ----------------------------------------------------------
+
+HOST_PLACEHOLDERS = ("[REDACTED]", "[key hidden]")
+
+
+@pytest.mark.parametrize("placeholder", HOST_PLACEHOLDERS)
+def test_a_host_redacted_declared_text_is_kept_exactly_when_both_sides_carry_the_placeholder(
+    bundle: ServiceBundle, placeholder: str
+) -> None:
+    redacted = f"Whenever you use git, keep {placeholder} in the notes"
+    agent = turn(bundle, redacted, "ok", person_text=redacted)
+    scope = scope_of(agent)
+    (saved,) = bundle.repository.list_observations(scope)
+    assert saved.person_text == redacted and saved.content == f"user: {redacted}\nassistant: ok"
+    assert [item.content for item in bundle.service.due(scope, tool="git")] == [redacted]
+
+
+def test_a_redacted_declaration_must_match_the_redaction_character_for_character(bundle: ServiceBundle) -> None:
+    seat = "Whenever you use git, keep [REDACTED] in the notes"
+    person_text = "Whenever you use git, keep [key hidden] in the notes"
+    agent = turn(bundle, seat, "ok", person_text=person_text)
+    scope = scope_of(agent)
+    (saved,) = bundle.repository.list_observations(scope)
+    assert saved.person_text == ""  # one side redacted differently: not found, fail closed
+    assert bundle.service.due(scope, tool="git") == []
+
+
+def test_a_voice_transcript_declared_as_person_text_reminds_like_typed_text(bundle: ServiceBundle) -> None:
+    transcript = "Whenever you use git, check the branch name"
+    agent = provider(bundle)
+    agent.sync_turn(
+        transcript, "ok", session_id="chat-9", person_text=transcript,
+        turn_author={"id": "42", "name": "Sahil", "is_bot": False},
+    )
+    drain(bundle)
+    scope = scope_of(agent)
+    (saved,) = bundle.repository.list_observations(scope)
+    assert saved.person_text == transcript and saved.person_author_id == "42"
+    assert [item.content for item in bundle.service.due(scope, tool="git")] == [transcript]
