@@ -790,6 +790,7 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
         *,
         session_id: str = "",
         messages: list[dict[str, Any]] | None = None,
+        person_text: str | None = None,
         **kwargs: Any,
     ) -> None:
         """Write an observation for the current turn.
@@ -797,6 +798,10 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
         ``source`` metadata (kwargs or default) is attached to the
         observation. The metadata always includes the provider name
         and a ``turn`` marker if provided.
+
+        ``person_text`` (Handoff 2) is the person's own message for this turn, declared by the host: what the person
+        typed, with no reply quote, channel context, forwarded text or sender prefix. It is kept only on a person's
+        turn and only when sound for the saved turn; anything else stores nothing.
         """
         scope = self._require_scope()
         if session_id and session_id != self._session_id:
@@ -830,7 +835,9 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
             origin = PROGRAM
         else:
             origin = turn_origin(content, source, conversation=True)
-        self._service.ingest_observation(scope, content=content, source=source, origin=origin)
+        self._service.ingest_observation(
+            scope, content=content, source=source, origin=origin, person_text=person_text
+        )
         self._record_use(user_content, assistant_content)
 
     # -- tools ------------------------------------------------------------

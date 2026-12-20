@@ -38,14 +38,13 @@ from __future__ import annotations
 
 import re
 
-from severian.application.anticipation import extract_trigger
+from severian.application.anticipation import anticipation_enabled, extract_trigger
 from severian.application.datestamps import dated
 from severian.application.eventtime import message_time
 from severian.application.userfacts import user_text
 from severian.domain.models import PERSON, Observation, Trigger, normalize_origin
 
-__all__ = ["own_words", "person_wrote", "reminder_text", "reminder_trigger"]
-
+__all__ = ["declared_person_text", "own_words", "person_wrote", "reminder_text", "reminder_trigger", "user_seat"]
 
 
 def person_wrote(origin: object) -> bool:
@@ -53,16 +52,41 @@ def person_wrote(origin: object) -> bool:
     return normalize_origin(origin) == PERSON
 
 
-def _user_seat(observation: Observation) -> str | None:
-    """The user's half of a saved turn: ``user: X\\nassistant: Y`` gives ``X``; a turn with no reply yet, all of it."""
-    body = observation.content.strip()  # as saved: a leading "[...]" here is a header, never a date label
+def user_seat(content: str) -> str | None:
+    """The user's half of a saved turn: ``user: X\\nassistant: Y`` gives ``X``; a turn with no reply yet, all of it.
+
+    ``None`` when an ``"assistant:"`` line is typed inside the turn more than once: where the person's words end is
+    a guess. Also ``None`` when the seat is empty.
+    """
+    body = content.strip()  # as saved: a leading "[...]" here is a header, never a date label
     if body.startswith("user:"):
         body = body[len("user:") :]
         if body.count("\nassistant:") > 1:
-            return None  # an "assistant:" line typed inside the turn: where the person's words end is a guess
+            return None
         cut = body.find("\nassistant:")  # the reply starts a line; "assistant:" inside the person's line is theirs
         body = body if cut < 0 else body[:cut]
     return body.strip(" ") or None
+
+
+def _user_seat(observation: Observation) -> str | None:
+    return user_seat(observation.content)
+
+
+def declared_person_text(content: str, origin: object, person_text: object) -> str:
+    """The message a host declared as the person's own for ``content``, or ``""`` when it cannot be kept.
+
+    Fail closed (store nothing; the turn itself is still saved): the master switch ``SEVERIAN_ANTICIPATION`` is off,
+    the turn is not labelled ``person``, the value is not a string, empty after trimming, longer than the user's seat
+    of the saved turn, or not contained in that seat character for character.
+    """
+    if not anticipation_enabled() or not person_wrote(origin):
+        return ""
+    if not isinstance(person_text, str) or not person_text.strip():
+        return ""
+    seat = user_seat(content)
+    if seat is None or len(person_text) > len(seat) or person_text not in seat:
+        return ""
+    return person_text
 
 
 # A line that says whose words it carries: a double quotation mark of any kind, a word of attribution, or a short

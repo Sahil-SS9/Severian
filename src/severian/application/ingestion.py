@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from severian.application.ports import CanonicalRepository
+from severian.application.reminderwords import declared_person_text
 from severian.domain.errors import NotFoundError
 from severian.domain.models import Attachment, Collection, Job, Observation, Scope, normalize_origin
 
@@ -64,6 +65,7 @@ class IngestionService:
         *,
         also_queue: Sequence[str] = (),
         origin: str | None = None,
+        person_text: str | None = None,
     ) -> IngestionResult:
         # Preserve the RAW evidence exactly as received; normalisation is
         # a derived field stored alongside it. Both survive in the
@@ -89,6 +91,9 @@ class IngestionService:
                 attachments=list(attachments or []),
                 # M-1: declared by the caller; nothing in ``source`` can set it. Undeclared is unknown.
                 origin=normalize_origin(origin),
+                # Handoff 2: the person's own message for this turn, declared by the host; fail closed against the
+                # saved turn (see reminderwords.declared_person_text). Never read from ``source``.
+                person_text=declared_person_text(normalized, origin, person_text),
             ),
             also_queue=also_queue,
         )

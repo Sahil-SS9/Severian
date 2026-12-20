@@ -284,11 +284,17 @@ class MemoryService:
         content: str,
         source: Mapping[str, Any] | None = None,
         origin: str | None = None,
+        person_text: str | None = None,
     ) -> ObservationView:
         """Save one piece of evidence. ``origin`` (M-1) is who wrote it, declared by the caller: person, assistant,
-        tool or program; anything else, or nothing, is stored as unknown. ``source`` never sets it."""
+        tool or program; anything else, or nothing, is stored as unknown. ``source`` never sets it.
+
+        ``person_text`` (Handoff 2) is the person's own message for this turn, declared by the host. It is kept only
+        on a ``person`` turn and only when it is sound for the saved turn (fail closed otherwise; the turn is still
+        saved). ``source`` never sets it."""
         result = self._ingestion.ingest(
-            scope, content, dict(source or {}), also_queue=self._fact_jobs(origin), origin=origin
+            scope, content, dict(source or {}), also_queue=self._fact_jobs(origin), origin=origin,
+            person_text=person_text,
         )
         self._record_secret_detection(scope, result.observation.id, result.observation.content)
         view = ObservationView.from_result(result)
