@@ -82,6 +82,15 @@ variables; see the Configuration table in the [README](README.md).
   set in that shell. Saving a turn with a match writes one
   `secret.detected` audit row with the observation id and shape names only. Off is byte-identical.
 
+### Fixed
+- **`build_bundle()` honours `SEVERIAN_EMBEDDING` on both backends** (#2, fix by @Frelancer007 in #3). Called without
+  an explicit `embedding`, the PostgreSQL branch used the hash default and the SQLite branch was hard-wired to it, so
+  a store stamped with another model failed with `EmbeddingSpaceMismatch`. Both now resolve through
+  `embedding_from_env()`; an explicit `embedding` still wins, and an unset variable still means hash. The CLI and the
+  Hermes plugin already passed the embedding themselves and are unchanged. The standalone MCP server
+  (`python -m severian.mcp`) now follows the variable too: if it is set there and the store was built in the hash
+  space, startup reports the mismatch instead of writing hash vectors.
+
 ## [0.6.11] - 2026-12-15
 
 ### Security
