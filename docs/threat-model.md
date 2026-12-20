@@ -111,6 +111,27 @@ decision. The exception is `severian search`: it goes through the same service c
 masked when the switch is set in that shell. Purge stays a separate manual operation. With the switch unset every
 surface is byte-identical to the previous release.
 
+## Reminders: only the person's own message
+
+`SEVERIAN_ANTICIPATION` (**off by default**) is the one surface that hands stored text to an agent as an instruction
+("instructions you were given earlier") rather than as data. A reminder is made only from the person's own message
+the host declares at the write boundary: `Observation.person_text`, passed by `SeverianMemoryProvider.sync_turn`
+(see `docs/host-contract-person-text.md`). It is trusted because the host process passes it; it is never read from
+`source` or model output, and it is never accepted from an agent's tool call, MCP, the HTTP API or the SDK (an
+invalid argument there).
+
+A turn saved without a declared `person_text` never reminds. The older text rule — reading the saved turn as one
+piece of text, one plain line of the person's own — is an explicit opt-in, `SEVERIAN_REMINDERS_FROM_TEXT=1`. It is a
+narrowing, not a guarantee: the gateway joins the person's words, the quoted message, channel history and forwarded
+text into one string, and every shape three reviews found that fooled the rule is refused and tested, but no claim
+is made that none is left. Keep it off where anyone but the owner can put text in front of the agent.
+
+A correction never carries `person_text` forward; a row relabelled away from `person` loses it; purge scrubs it with
+the content; the snapshot importer refuses a `person_text` that is not sound for its turn, and `severian audit`
+reports such a row (`invalid_person_text`). What the rule cannot know with a declared text is whether the person
+typed a quotation of someone else: it reminds as the person's own message, because the host says the person typed
+it.
+
 ## Phase 2 isolation gate
 
 No customer activation until tests prove:

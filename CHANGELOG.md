@@ -6,6 +6,23 @@ variables; see the Configuration table in the [README](README.md).
 ## [Unreleased]
 
 ### Security
+- **A reminder is made only from the person's own message, declared by the host** (`SEVERIAN_ANTICIPATION` stays the
+  master switch, off by default; `SEVERIAN_REMINDERS_FROM_TEXT=1` restores the text rule). `Observation.person_text`
+  holds what the person typed for the turn, exactly as the host gave it, declared at the write boundary the way
+  `origin` is (`SeverianMemoryProvider.sync_turn(..., person_text=...)` is the one host surface; the Hermes ingest
+  tool, MCP, the HTTP API and the SDK refuse the field as an invalid argument, and `source` never sets it). With the
+  master switch on, it is kept only on a turn labelled `person` and only when it is sound for the saved turn (a
+  string, non-empty after trimming, contained in the user's seat of the turn character for character); anything
+  else stores nothing and the turn is still saved. A memory reminds only when it is the saved turn or that text,
+  character for character (as it is, or date-stamped); the reminder shows that text and nothing else, and `due()`
+  matches the trigger rebuilt from it. A turn saved without the field never reminds unless
+  `SEVERIAN_REMINDERS_FROM_TEXT=1` (the earlier rule, a narrowing and not a guarantee). A correction never carries
+  the field forward; relabelling a row away from `person` drops it; purge scrubs it with the content; export/import
+  and snapshots round-trip it (older rows read as `""`); `SEVERIAN_MASK_SECRETS` masks it with the rest of an
+  observation's text when an observation is returned; `severian audit` reports a `person_text` that is not sound
+  for its turn; `annotate-memories --triggers` follows the same rule. With `SEVERIAN_ANTICIPATION` unset, save,
+  recall and every tool are unchanged, with the field passed or not. The host contract is in
+  `docs/host-contract-person-text.md`.
 - **Far less can become a reminder; this is a narrowing, not a guarantee** (`SEVERIAN_ANTICIPATION`, off by
   default). A reminder is handed to the agent as "instructions you were given earlier", yet any saved text that read
   like an instruction for later ("next time you use git, ...") could become one: an assistant's reply, a tool's
@@ -30,7 +47,9 @@ variables; see the Configuration table in the [README](README.md).
   reviews each found a shape an earlier form of this rule let through; every shape found is refused and tested, and
   no claim is made that none is left. A plain line that names nobody can still be someone else's idea, and in a
   shared channel every member who addresses the agent is "the person". Keep the switch off where anyone but the owner
-  can put text in front of the agent. The durable fix is for the host to pass the person's own message separately.
+  can put text in front of the agent. Since this release the host passes the person's own message separately
+  (`Observation.person_text`, declared by `SeverianMemoryProvider.sync_turn`): a reminder is made only from that
+  text, and this rule is the opt-in `SEVERIAN_REMINDERS_FROM_TEXT=1` (a narrowing, not a guarantee).
 
   What stops reminding with the switch on (all of it is saved and searchable as before): a reply to another message; a
   message with channel context, a quotation or forwarded text; any message of more than one line, the person's own
