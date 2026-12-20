@@ -172,13 +172,14 @@ def declared_person_text(content: str, origin: object, person_text: object) -> s
     return _normalised_text(person_text)
 
 
-def declared_person_author_id(origin: object, person_text: str, person_author_id: object) -> str:
+def declared_person_author_id(person_text: str, person_author_id: object) -> str:
     """The host's author id to store beside a kept declared ``person_text``; ``""`` otherwise.
 
-    Stored only while the master switch is on, on a ``person`` turn, beside a kept (non-empty) declared person text,
-    and only for a non-empty id (a string, or an int given as its digits). Never read from ``source``.
+    Stored only while the master switch is on, beside a kept (non-empty) declared person text (which the boundary
+    keeps only on a ``person`` turn, never on a correction), and only for a non-empty id (a string, or an int given
+    as its digits). Never read from ``source``.
     """
-    if not anticipation_enabled() or not person_wrote(origin) or not person_text:
+    if not anticipation_enabled() or not person_text:
         return ""
     if isinstance(person_author_id, bool):
         return ""

@@ -97,7 +97,7 @@ class IngestionService:
                 # saved turn (see reminderwords.declared_person_text). Never read from ``source``.
                 person_text=kept_person_text,
                 # Handoff 2 addendum 1: the host's turn_author id, kept only beside that declared text.
-                person_author_id=declared_person_author_id(origin, kept_person_text, person_author_id),
+                person_author_id=declared_person_author_id(kept_person_text, person_author_id),
             ),
             also_queue=also_queue,
         )
