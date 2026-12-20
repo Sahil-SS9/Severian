@@ -1503,8 +1503,11 @@ class SQLiteRepository(TaskNoteStore):
                     ).scalar_one_or_none()
                     if before is None or before not in replaceable:
                         continue
-                    # Handoff 2: a row relabelled away from person loses the declared person text with its label.
-                    dropped = ["$.person_text", ""] if record_type == "observation" and value != PERSON else []
+                    # Handoff 2: a row relabelled away from person loses the declared person text and author id.
+                    dropped = (
+                        ["$.person_text", "", "$.person_author_id", ""]
+                        if record_type == "observation" and value != PERSON else []
+                    )
                     result = connection.execute(
                         update(records)
                         .where(*where, func.coalesce(func.json_extract(records.c.payload, "$.origin"), "") == before)

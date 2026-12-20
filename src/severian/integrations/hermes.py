@@ -796,6 +796,7 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
         session_id: str = "",
         messages: list[dict[str, Any]] | None = None,
         person_text: str | None = None,
+        turn_author: Mapping[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
         """Write an observation for the current turn.
@@ -807,6 +808,10 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
         ``person_text`` (Handoff 2) is the person's own message for this turn, declared by the host: what the person
         typed, with no reply quote, channel context, forwarded text or sender prefix. It is kept only on a person's
         turn and only when sound for the saved turn; anything else stores nothing.
+
+        ``turn_author`` (Handoff 2 addendum 1) is the host's ``{"id", "name", "is_bot"}`` for the user side. A bot
+        author declares nothing and the turn never reminds. A human author's id is stored beside a kept
+        ``person_text`` (``Observation.person_author_id``); ``SEVERIAN_REMINDER_AUTHORS`` filters on it.
         """
         scope = self._require_scope()
         if session_id and session_id != self._session_id:
@@ -840,17 +845,24 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
             origin = PROGRAM
         else:
             origin = turn_origin(content, source, conversation=True)
+        # Handoff 2 addendum 1: the host's turn_author. A bot author declares nothing; a human's id is kept beside
+        # the declared text only (the boundary stores it only when the text is kept).
+        author: Mapping[str, Any] = turn_author if isinstance(turn_author, Mapping) else {}
+        is_bot = bool(author.get("is_bot", False))
+        author_id = None if is_bot else author.get("id")
         # Handoff 2: a declaration the boundary will drop is said out loud, once per drop: the reason and the session,
         # never any text. Nothing is logged while the master switch is off.
         if person_text is not None and anticipation_enabled():
-            reason = person_text_drop_reason(normalize_content(content), origin, person_text)
+            reason = person_text_drop_reason(normalize_content(content), origin, person_text, is_bot=is_bot)
             if reason:
                 self.person_text_drops += 1
                 logger.warning(
                     "severian person_text dropped (%s), session=%s", reason, self._session_id
                 )
         self._service.ingest_observation(
-            scope, content=content, source=source, origin=origin, person_text=person_text
+            scope, content=content, source=source, origin=origin,
+            person_text=None if is_bot else person_text,
+            person_author_id="" if is_bot else author_id,
         )
         self._record_use(user_content, assistant_content)
 

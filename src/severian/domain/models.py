@@ -221,6 +221,11 @@ class Observation(BaseModel):
     # ``reminderwords.declared_person_text``); a reminder is made from this text and nothing else. Never read from
     # ``source`` or model output. ``""`` = not declared (older rows, or a turn the host did not declare): never reminds.
     person_text: str = ""
+    # Handoff 2 addendum 1: the host's ``turn_author`` id, stored beside a kept ``person_text`` (who wrote the user
+    # side). Declared at the host boundary only (``SeverianMemoryProvider.sync_turn(..., turn_author=...)``), only
+    # on a ``person`` turn and only beside a kept declared text, never read from ``source``; scrubbed on purge.
+    # ``""`` = none (older rows, a host that sent no id, or a bot author).
+    person_author_id: str = ""
 
     @field_validator("origin", mode="before")
     @classmethod

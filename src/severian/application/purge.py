@@ -233,6 +233,7 @@ def scrub_observation(observation: Observation) -> Observation:
             "source": {},
             "attachments": [],
             "person_text": "",  # Handoff 2: the declared message is scrubbed with the content
+            "person_author_id": "",  # Handoff 2 addendum 1: the declared author id is scrubbed with it
             "purged": True,
             "superseded_by_id": _never_active(observation.superseded_by_id),
         }

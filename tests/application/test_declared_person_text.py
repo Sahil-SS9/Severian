@@ -228,44 +228,52 @@ def test_the_provider_source_cannot_smuggle_the_declared_text(bundle: ServiceBun
 # -- no agent-reachable surface accepts the field ------------------------------------------------------------------
 
 
-def test_the_hermes_ingest_tool_refuses_a_declared_text(bundle: ServiceBundle) -> None:
+DECLARED_FIELDS = {"person_text": MINE, "person_author_id": "author-42"}
+
+
+@pytest.mark.parametrize("field", DECLARED_FIELDS, ids=DECLARED_FIELDS.keys())
+def test_the_hermes_ingest_tool_refuses_a_declared_text(bundle: ServiceBundle, field: str) -> None:
     agent = provider(bundle)
     result = json.loads(
         agent.handle_tool_call(
-            "severian_ingest", {**_scope_args(scope_of(agent)), "content": MINE, "person_text": MINE}
+            "severian_ingest",
+            {**_scope_args(scope_of(agent)), "content": MINE, field: DECLARED_FIELDS[field]},
         )
     )
     assert result == {"error": "invalid arguments"}
     assert bundle.repository.list_observations(scope_of(agent)) == []
 
 
-def test_the_mcp_ingest_tool_refuses_a_declared_text(bundle: ServiceBundle) -> None:
+@pytest.mark.parametrize("field", DECLARED_FIELDS, ids=DECLARED_FIELDS.keys())
+def test_the_mcp_ingest_tool_refuses_a_declared_text(bundle: ServiceBundle, field: str) -> None:
     agent = provider(bundle)
     server = SeverianMCPServer(service=bundle.service, gateway=bundle.gateway)
     server.handle_message(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}))
     text = _mcp_call(
         server,
         "severian_ingest_observation",
-        {**_scope_args(scope_of(agent)), "content": MINE, "person_text": MINE},
+        {**_scope_args(scope_of(agent)), "content": MINE, field: DECLARED_FIELDS[field]},
         2,
     )
     assert json.loads(text)["error"] == "invalid arguments"
     assert bundle.repository.list_observations(scope_of(agent)) == []
 
 
-def test_the_http_api_refuses_a_declared_text(bundle: ServiceBundle) -> None:
+@pytest.mark.parametrize("field", DECLARED_FIELDS, ids=DECLARED_FIELDS.keys())
+def test_the_http_api_refuses_a_declared_text(bundle: ServiceBundle, field: str) -> None:
     scope = _unique_scope()
     app = create_app(service=bundle.service, gateway=bundle.gateway)
     with TestClient(app) as client:
         response = client.post(
             "/api/v1/observations",
-            json={"scope": _scope_args(scope), "content": MINE, "source": {}, "person_text": MINE},
+            json={"scope": _scope_args(scope), "content": MINE, "source": {}, field: DECLARED_FIELDS[field]},
         )
     assert response.status_code == 422
     assert bundle.repository.list_observations(scope) == []
 
 
-def test_the_sdk_refuses_a_declared_text(bundle: ServiceBundle) -> None:
+@pytest.mark.parametrize("field", DECLARED_FIELDS, ids=DECLARED_FIELDS.keys())
+def test_the_sdk_refuses_a_declared_text(bundle: ServiceBundle, field: str) -> None:
     scope = _unique_scope()
     calls: list[tuple[Any, ...]] = []
 
@@ -286,7 +294,9 @@ def test_the_sdk_refuses_a_declared_text(bundle: ServiceBundle) -> None:
         session_id=scope.session_id,
     )
     with pytest.raises(TypeError):
-        client.ingest_observation(scope=observation_scope, content=MINE, person_text=MINE)  # type: ignore[call-arg]
+        client.ingest_observation(
+            scope=observation_scope, content=MINE, **{field: DECLARED_FIELDS[field]}  # type: ignore[call-arg]
+        )
     assert calls == []
 
 
@@ -686,7 +696,8 @@ def _declared_turn(bundle: ServiceBundle, said: str = MINE) -> tuple[Scope, str,
     scope = _unique_scope()
     content = f"user: {said}\nassistant: ok"
     view = bundle.service.ingest_observation(
-        scope, content=content, source={"session_id": "c", "turn": 1}, origin="person", person_text=said
+        scope, content=content, source={"session_id": "c", "turn": 1}, origin="person", person_text=said,
+        person_author_id="author-1",
     )
     return scope, view.observation_id, content
 
@@ -700,13 +711,14 @@ def test_purge_scrubs_the_declared_text_and_a_repeat_purge_reports_no_writes(bot
     first = bundle.service.purge_observation(scope, observation_id)
     assert first.observations == 1
     stored = bundle.repository.get_observation(scope, observation_id)
-    assert stored.purged and stored.person_text == ""
+    assert stored.purged and stored.person_text == "" and stored.person_author_id == ""
     audits_after_first = len(bundle.repository.list_audit(scope))
     second = bundle.service.purge_observation(scope, observation_id)
     assert second.observations == 0 and second.memories == 0  # nothing left to scrub: nothing reported or audited
     assert len(bundle.repository.list_audit(scope)) == audits_after_first
     exported = json.loads(bundle.repository.export_json())["records"]
-    assert MINE not in json.dumps([r for r in exported if r.get("tenant_id") == scope.tenant_id])
+    scoped = json.dumps([r for r in exported if r.get("tenant_id") == scope.tenant_id])
+    assert MINE not in scoped and "author-1" not in scoped
 
 
 def test_purge_leaves_no_copy_of_the_declared_text_in_export_or_snapshot(
@@ -720,14 +732,14 @@ def test_purge_leaves_no_copy_of_the_declared_text_in_export_or_snapshot(
     bundle.service.purge_observation(scope, observation_id)
     document = json.loads(bundle.repository.export_json())
     records = [r for r in document["records"] if r.get("tenant_id") == scope.tenant_id]
-    assert MINE not in json.dumps(records)
+    assert MINE not in json.dumps(records) and "author-1" not in json.dumps(records)
     copy = {**document, "records": records, "checksum": bundle.repository.export_checksum(records)}
     target = SQLiteRepository(tmp_path / "purged-snapshot.db")
     target.initialize()
     try:
         target.import_json(json.dumps(copy, sort_keys=True))
         [restored] = target.list_observations_history(scope)
-        assert restored.purged and restored.person_text == ""
+        assert restored.purged and restored.person_text == "" and restored.person_author_id == ""
         assert MINE not in target.export_json()
     finally:
         target.close()
@@ -741,11 +753,12 @@ def test_the_severian_purge_command_reports_the_scrubbed_declared_text(
     from severian.cli.app import cli
 
     bundle = both_backends
-    if bundle.backend != "sqlite":
-        pytest.skip("the CLI purge test uses a SQLite store")
     scope, observation_id, _content = _declared_turn(bundle)
     drain(bundle)
-    database, fts, vectors = bundle.stores
+    if bundle.backend == "sqlite":
+        database, fts, vectors = bundle.stores
+    else:
+        database, fts, vectors = tmp_path / "cli.db", tmp_path / "cli.fts", tmp_path / "cli.vec"
     bundle.close()
     runner = CliRunner()
     flags = [
@@ -753,14 +766,31 @@ def test_the_severian_purge_command_reports_the_scrubbed_declared_text(
         "--tenant", scope.tenant_id, "--profile", scope.profile_id, "--collection", scope.collection_id,
         "--agent", scope.agent_id, "--session", scope.session_id,
     ]
+    if bundle.backend == "postgresql":
+        flags += ["--dsn", PG_DSN]
     result = runner.invoke(cli, ["purge", *flags, "--observation", observation_id, "--confirm"])
     assert result.exit_code == 0, result.output
     payload = json.loads(result.stdout)
     assert payload["confirmed"] is True and payload["applied"]["observations"] == 1
-    assert MINE not in result.stdout
+    assert MINE not in result.stdout and "author-1" not in result.stdout
+    if bundle.backend == "postgresql":
+        from severian.infrastructure.postgresql import PostgreSQLBackend
+
+        reader: Any = PostgreSQLBackend(dsn=PG_DSN)
+        reader.initialize()
+    else:
+        from severian.infrastructure.sqlite import SQLiteRepository
+
+        reader = SQLiteRepository(database)
+        reader.initialize()
+    try:
+        stored = reader.get_observation(scope, observation_id)
+        assert stored.purged and stored.person_text == "" and stored.person_author_id == ""
+    finally:
+        reader.close()
     again = runner.invoke(cli, ["purge", *flags, "--observation", observation_id, "--confirm"])
     assert again.exit_code == 0, again.output
-    assert json.loads(again.stdout)["applied"]["observations"] == 0  # the field was scrubbed with the content
+    assert json.loads(again.stdout)["applied"]["observations"] == 0  # the fields were scrubbed with the content
 
 
 def test_erasing_a_turn_leaves_the_declared_text_only_on_the_kept_original(both_backends: ServiceBundle) -> None:
@@ -768,17 +798,19 @@ def test_erasing_a_turn_leaves_the_declared_text_only_on_the_kept_original(both_
     scope, observation_id, _content = _declared_turn(bundle)
     outcome = bundle.repository.erase_observation_cascade(scope, observation_id)
     tombstone = bundle.repository.get_observation(scope, outcome.tombstone_id)
-    assert tombstone.person_text == ""
+    assert tombstone.person_text == "" and tombstone.person_author_id == ""
     original = bundle.repository.get_observation(scope, observation_id)
     assert original.person_text == MINE  # erasure keeps the text, as it keeps the content (audit history)
+    assert original.person_author_id == "author-1"
 
 
 def test_a_revision_never_carries_the_declared_text(both_backends: ServiceBundle) -> None:
     bundle = both_backends
     scope, observation_id, _content = _declared_turn(bundle)
     revised = bundle.repository.revise_observation(scope, observation_id, content=f"user: {EVIL}\nassistant: ok")
-    assert revised.person_text == ""
-    assert bundle.repository.get_observation(scope, revised.id).person_text == ""
+    assert revised.person_text == "" and revised.person_author_id == ""
+    stored = bundle.repository.get_observation(scope, revised.id)
+    assert stored.person_text == "" and stored.person_author_id == ""
 
 
 def test_export_import_round_trips_the_declared_text_and_old_exports_still_read_empty(
@@ -792,16 +824,18 @@ def test_export_import_round_trips_the_declared_text_and_old_exports_still_read_
     records = [r for r in document["records"] if r.get("tenant_id") == scope.tenant_id]
     (obs_record,) = [r for r in records if r["record_type"] == "observation"]
     assert obs_record["payload"]["person_text"] == MINE
+    assert obs_record["payload"]["person_author_id"] == "author-1"
     current = {**document, "records": records, "checksum": bundle.repository.export_checksum(records)}
     target = SQLiteRepository(tmp_path / "with-field.db")
     target.initialize()
     try:
         target.import_json(json.dumps(current, sort_keys=True))
-        assert target.get_observation(scope, observation_id).person_text == MINE
+        restored = target.get_observation(scope, observation_id)
+        assert restored.person_text == MINE and restored.person_author_id == "author-1"
     finally:
         target.close()
     legacy_records = [
-        {**r, "payload": {k: v for k, v in r["payload"].items() if k != "person_text"}}
+        {**r, "payload": {k: v for k, v in r["payload"].items() if k not in ("person_text", "person_author_id")}}
         if isinstance(r.get("payload"), dict) else r
         for r in records
     ]
@@ -810,7 +844,8 @@ def test_export_import_round_trips_the_declared_text_and_old_exports_still_read_
     target.initialize()
     try:
         target.import_json(json.dumps(legacy, sort_keys=True))
-        assert target.get_observation(scope, observation_id).person_text == ""  # older rows read as ""
+        restored = target.get_observation(scope, observation_id)
+        assert restored.person_text == "" and restored.person_author_id == ""  # older rows read as ""
     finally:
         target.close()
 
@@ -839,6 +874,7 @@ def test_a_snapshot_whose_declared_text_does_not_match_its_turn_is_rejected() ->
     digest = hashlib.sha256(content.encode()).hexdigest()
     good = Observation(scope=scope, content=content, content_hash=digest, origin="person", person_text=MINE)
     validate_snapshot([item(good)])
+    validate_snapshot([item(good.model_copy(update={"person_author_id": "author-1"}))])
     for bad in (
         Observation(scope=scope, content=content, content_hash=digest, origin="person", person_text=EVIL),
         Observation(scope=scope, content=content, content_hash=digest, origin="program", person_text=MINE),
@@ -849,6 +885,38 @@ def test_a_snapshot_whose_declared_text_does_not_match_its_turn_is_rejected() ->
     ):
         with pytest.raises(ValueError, match="person_text"):
             validate_snapshot([item(bad)])
+    for bad_author in (
+        Observation(scope=scope, content=content, content_hash=digest, origin="person",
+                    person_author_id="author-1"),
+        Observation(scope=scope, content=content, content_hash=digest, origin="person",
+                    person_text=MINE, person_author_id=" "),
+    ):
+        with pytest.raises(ValueError, match="person_author_id"):
+            validate_snapshot([item(bad_author)])
+
+
+def test_a_purged_snapshot_row_may_not_keep_the_declared_author_id() -> None:
+    from severian.domain.models import ERASED
+    from severian.infrastructure.snapshot import validate_snapshot
+
+    marker = "[purged]"
+    digest = hashlib.sha256(marker.encode()).hexdigest()
+    observation = Observation(
+        scope=_unique_scope(), content=marker, content_hash=digest, raw_content=marker, raw_hash=digest,
+        source={}, purged=True, superseded_by_id=ERASED, origin="person", person_author_id="author-1",
+    )
+    item = {
+        "id": observation.id,
+        "record_type": "observation",
+        **{d: getattr(observation.scope, d) for d in (
+            "tenant_id", "profile_id", "collection_id", "agent_id", "session_id")},
+        "content_hash": digest,
+        "identity_key": None,
+        "status": None,
+        "payload": observation.model_dump(mode="json"),
+    }
+    with pytest.raises(ValueError, match="purged record must not keep its person_author_id"):
+        validate_snapshot([item])
 
 
 def test_a_purged_snapshot_row_may_not_keep_the_declared_text() -> None:
@@ -884,10 +952,11 @@ def test_relabelling_a_person_row_away_from_person_drops_the_declared_text(both_
     )
     assert counts["observations"] == 1
     stored = bundle.repository.get_observation(scope, observation_id)
-    assert stored.origin == "program" and stored.person_text == ""
-    # ... and labelling back to person never invents declared text
+    assert stored.origin == "program" and stored.person_text == "" and stored.person_author_id == ""
+    # ... and labelling back to person never invents declared text or author id
     bundle.repository.label_origins(scope, observations={observation_id: "person"}, memories={}, replace=("program",))
-    assert bundle.repository.get_observation(scope, observation_id).person_text == ""
+    back = bundle.repository.get_observation(scope, observation_id)
+    assert back.person_text == "" and back.person_author_id == ""
 
 
 def test_the_secret_mask_hides_a_key_in_the_declared_text_and_secret_detected_records_only_its_shape(
@@ -921,9 +990,11 @@ def test_the_audit_flags_declared_text_that_is_not_sound_for_its_turn(tmp_path: 
     try:
         scope = _unique_scope()
         good, _job = bundle.repository.add_observation_and_enqueue(
-            Observation(scope=scope, content=f"user: {MINE}\nassistant: ok", origin="person", person_text=MINE)
+            Observation(scope=scope, content=f"user: {MINE}\nassistant: ok", origin="person", person_text=MINE,
+                        person_author_id="author-ok")
         )
         bad_ids: set[str] = set()
+        bad_author_ids: set[str] = set()
         cases: list[Observation] = [
             Observation(scope=scope, content=f"user: {MINE} a\nassistant: ok", origin="person", person_text=EVIL),
             Observation(scope=scope, content=f"user: {MINE} b\nassistant: ok", origin="assistant", person_text=MINE),
@@ -936,6 +1007,21 @@ def test_the_audit_flags_declared_text_that_is_not_sound_for_its_turn(tmp_path: 
         for case in cases:
             stored, _job = bundle.repository.add_observation_and_enqueue(case)
             bad_ids.add(stored.id)
+        author_cases: list[Observation] = [
+            Observation(scope=scope, content=f"user: {MINE} e\nassistant: ok", origin="person",
+                        person_author_id="author-x"),
+            Observation(scope=scope, content=f"user: {MINE} f\nassistant: ok", origin="person", person_text=MINE,
+                        person_author_id=" "),
+            Observation(scope=scope, content=f"user: {MINE} g\nassistant: ok", origin="assistant", person_text=MINE,
+                        person_author_id="author-x"),
+            Observation(scope=scope, content=f"user: {MINE} h\nassistant: ok", origin="person", person_text=MINE,
+                        person_author_id="author-x", revision_of_id="parent"),
+        ]
+        for case in author_cases:
+            stored, _job = bundle.repository.add_observation_and_enqueue(case)
+            bad_author_ids.add(stored.id)
+            if case.origin != "person" or case.revision_of_id:
+                bad_ids.add(stored.id)  # the text is invalid on those rows too
         assert bundle.repository.get_observation(scope, good.id).person_text == MINE
         report = audit_store(*bundle.stores)
     finally:
@@ -944,6 +1030,9 @@ def test_the_audit_flags_declared_text_that_is_not_sound_for_its_turn(tmp_path: 
     assert "invalid_person_text" in kinds
     assert set(kinds["invalid_person_text"].ids) == bad_ids
     assert good.id not in kinds["invalid_person_text"].ids
+    assert "invalid_person_author" in kinds
+    assert set(kinds["invalid_person_author"].ids) == bad_author_ids
+    assert good.id not in kinds["invalid_person_author"].ids
 
 
 def test_the_annotate_memories_command_uses_only_the_declared_text_unless_opted_in(
@@ -1138,3 +1227,108 @@ def test_a_cron_notice_declared_through_sync_turn_stores_nothing(bundle: Service
         (saved,) = bundle.repository.list_observations(scope_of(agent))
         assert saved.origin == "program" and saved.person_text == ""
         assert bundle.service.due(scope_of(agent), tool="git") == []
+
+
+# -- addendum 1: turn_author; a bot declares nothing, a human id is stored beside the declared text ---------------
+
+
+def test_a_bot_author_declares_nothing_and_the_turn_never_reminds(bundle: ServiceBundle) -> None:
+    agent = provider(bundle)
+    agent.sync_turn(
+        MINE, "ok", session_id="chat-9", person_text=MINE,
+        turn_author={"id": "42", "name": "SomeBot", "is_bot": True},
+    )
+    drain(bundle)
+    (saved,) = bundle.repository.list_observations(scope_of(agent))
+    assert saved.person_text == "" and saved.person_author_id == ""
+    assert bundle.service.due(scope_of(agent), tool="git") == []
+
+
+def test_the_declared_author_id_is_stored_beside_the_declared_text(bundle: ServiceBundle) -> None:
+    agent = provider(bundle)
+    agent.sync_turn(
+        MINE, "ok", session_id="chat-9", person_text=MINE,
+        turn_author={"id": "42", "name": "Sahil", "is_bot": False},
+    )
+    drain(bundle)
+    (saved,) = bundle.repository.list_observations(scope_of(agent))
+    assert saved.person_text == MINE and saved.person_author_id == "42"
+
+
+@pytest.mark.parametrize(
+    "turn_author",
+    [
+        None,
+        {"name": "Sahil", "is_bot": False},
+        {"id": "", "name": "Sahil", "is_bot": False},
+        {"id": "   ", "name": "Sahil", "is_bot": False},
+    ],
+    ids=["no-turn-author", "no-id", "blank-id", "space-id"],
+)
+def test_a_human_turn_without_an_author_id_keeps_its_declared_text(
+    bundle: ServiceBundle, turn_author: dict[str, Any] | None
+) -> None:
+    agent = provider(bundle)
+    kwargs: dict[str, Any] = {"turn_author": turn_author} if turn_author is not None else {}
+    agent.sync_turn(MINE, "ok", session_id="chat-9", person_text=MINE, **kwargs)
+    drain(bundle)
+    (saved,) = bundle.repository.list_observations(scope_of(agent))
+    assert saved.person_text == MINE and saved.person_author_id == ""
+
+
+def test_the_author_id_is_dropped_when_the_declared_text_is_dropped(bundle: ServiceBundle) -> None:
+    agent = provider(bundle)
+    agent.sync_turn(
+        MINE, "ok", session_id="chat-9", person_text=EVIL,
+        turn_author={"id": "42", "name": "Sahil", "is_bot": False},
+    )
+    drain(bundle)
+    (saved,) = bundle.repository.list_observations(scope_of(agent))
+    assert saved.person_text == "" and saved.person_author_id == ""
+
+
+def test_a_programs_turn_stores_no_author_id_either(bundle: ServiceBundle) -> None:
+    agent = provider(bundle, platform="kanban")
+    agent.sync_turn(
+        MINE, "ok", session_id="chat-9", person_text=MINE,
+        turn_author={"id": "42", "name": "Sahil", "is_bot": False},
+    )
+    drain(bundle)
+    (saved,) = bundle.repository.list_observations(scope_of(agent))
+    assert saved.person_text == "" and saved.person_author_id == ""
+
+
+def test_source_can_never_set_the_declared_author_id(bundle: ServiceBundle) -> None:
+    scope = _unique_scope()
+    view = bundle.service.ingest_observation(
+        scope, content=f"user: {MINE}\nassistant: ok", source={"person_author_id": "42", "turn": 1},
+        origin="person", person_text=MINE,
+    )
+    stored = bundle.repository.get_observation(scope, view.observation_id)
+    assert stored.person_text == MINE and stored.person_author_id == ""
+    agent = provider(bundle)
+    agent.sync_turn(
+        MINE, "ok", session_id="chat-9", person_text=MINE, source={"person_author_id": "42"},
+        turn_author={"id": "77", "name": "Sahil", "is_bot": False},
+    )
+    drain(bundle)
+    (by_provider,) = bundle.repository.list_observations(scope_of(agent))
+    assert by_provider.person_author_id == "77"  # only the host argument declares it, never source
+
+
+def test_the_author_id_is_declared_at_the_service_boundary_and_only_beside_a_kept_declared_text(
+    bundle: ServiceBundle,
+) -> None:
+    scope = _unique_scope()
+    view = bundle.service.ingest_observation(
+        scope, content=f"user: {MINE}\nassistant: ok", source={"turn": 1}, origin="person",
+        person_text=MINE, person_author_id="author-9",
+    )
+    assert bundle.repository.get_observation(scope, view.observation_id).person_author_id == "author-9"
+    other = _unique_scope()
+    view = bundle.service.ingest_observation(
+        other, content=f"user: {MINE}\nassistant: ok", source={"turn": 1}, origin="person",
+        person_author_id="author-9",
+    )
+    stored = bundle.repository.get_observation(other, view.observation_id)
+    assert stored.person_text == "" and stored.person_author_id == ""

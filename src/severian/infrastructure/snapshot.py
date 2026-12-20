@@ -99,8 +99,9 @@ RELATION_PROVENANCE_KEY = "retracted_for_ids"
 # byte-identical to its source.
 LEGACY_DEFAULTED_KEYS: dict[str, tuple[str, ...]] = {
     # M-1: ``origin`` (who wrote it). A row exported before labels existed has none and reads as unlabelled.
-    # Handoff 2: ``person_text`` (the host-declared person message). A row exported before it existed reads as "".
-    "observation": ("purged", "origin", "person_text"),
+    # Handoff 2: ``person_text`` and ``person_author_id`` (the host-declared message and author). A row exported
+    # before they existed reads as "".
+    "observation": ("purged", "origin", "person_text", "person_author_id"),
     "entity": ("purged",),
     "memory": (
         "purged", "occurred_at", "occurred_until", "cues", "trigger", "valid_until", "replaced_by_id", "origin",
@@ -120,7 +121,7 @@ def _with_legacy_defaults(kind: str, model: type[Any], payload: dict[str, Any]) 
     return filled
 # Payload metadata that can carry text: a purged row must have emptied it.
 _PURGE_EMPTY_FIELDS: dict[str, tuple[tuple[str, Any], ...]] = {
-    "observation": (("source", {}), ("attachments", []), ("person_text", "")),
+    "observation": (("source", {}), ("attachments", []), ("person_text", ""), ("person_author_id", "")),
     "memory": (("cues", []), ("trigger", None)),
 }
 
@@ -264,24 +265,34 @@ def _recompute_identity(kind: str, payload: dict[str, Any]) -> str | None:
 
 
 def _person_text_problem(payload: dict[str, Any]) -> str | None:
-    """Why an observation's declared ``person_text`` is not sound for its turn, or ``None`` when it is (or is absent).
+    """Why an observation's declared ``person_text`` / ``person_author_id`` is not sound for its turn, or ``None``.
 
     Handoff 2: the host declares the person's own message at the write boundary, and it is kept only on a person's
-    active turn and only when contained in the user's seat of that turn. A snapshot that carries anything else
-    would make a reminder out of text the turn never held.
+    active turn and only when contained in the user's seat of that turn. The author id is kept only beside such a
+    declared text (addendum 1). A snapshot that carries anything else would make a reminder out of text the turn
+    never held.
     """
     text = payload.get("person_text")
-    if not text:
-        return None
-    if not isinstance(text, str) or not text.strip():
-        return "person_text must be non-empty text when set"
-    if payload.get("origin") != PERSON:
-        return "person_text belongs only on a person's turn"
-    if payload.get("revision_of_id"):
-        return "person_text belongs only on a turn, never on a correction"
-    seat = user_seat(str(payload.get("content", "")))
-    if seat is None or len(text) > len(seat) or text not in seat:
-        return "person_text must be contained in the user's seat of its turn"
+    author = payload.get("person_author_id")
+    if text is not None and not isinstance(text, str):
+        return "person_text must be text"
+    if author is not None and not isinstance(author, str):
+        return "person_author_id must be text"
+    if text:
+        if not text.strip():
+            return "person_text must be non-empty text when set"
+        if payload.get("origin") != PERSON:
+            return "person_text belongs only on a person's turn"
+        if payload.get("revision_of_id"):
+            return "person_text belongs only on a turn, never on a correction"
+        seat = user_seat(str(payload.get("content", "")))
+        if seat is None or len(text) > len(seat) or text not in seat:
+            return "person_text must be contained in the user's seat of its turn"
+    if author:
+        if not author.strip():
+            return "person_author_id must be non-empty text when set"
+        if not text:
+            return "person_author_id belongs only beside a declared person_text"
     return None
 
 

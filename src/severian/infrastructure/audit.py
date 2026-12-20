@@ -432,30 +432,37 @@ _SOURCE_REVISED = "source-rev:"
 
 
 def _check_person_text(report: AuditReport, observations: dict[str, dict[str, Any]]) -> None:
-    """Flag a declared ``person_text`` that is not sound for its turn (Handoff 2).
+    """Flag a declared ``person_text`` or ``person_author_id`` that is not sound for its turn (Handoff 2).
 
     The host declares the person's own message at the write boundary; Severian keeps it only on a person's turn, not
-    on a correction, and only when contained in the user's seat of the saved turn. A row that breaks that (hand
-    edited, imported from outside, or written by a bug) would make a reminder out of text the turn never held, so it
-    is reported (ids only).
+    on a correction, and only when contained in the user's seat of the saved turn. The author id is kept only beside
+    such a text (addendum 1). A row that breaks that (hand edited, imported from outside, or written by a bug) would
+    make a reminder out of text the turn never held, so it is reported (ids only).
     """
     invalid: list[str] = []
+    invalid_authors: list[str] = []
     for observation_id, payload in observations.items():
         text = payload.get("person_text")
-        if not text:
-            continue
-        if (
-            not isinstance(text, str)
-            or not text.strip()
-            or payload.get("origin") != PERSON
-            or payload.get("revision_of_id")
-            or payload.get("purged")
-        ):
-            invalid.append(observation_id)
-            continue
-        seat = user_seat(str(payload.get("content", "")))
-        if seat is None or len(text) > len(seat) or text not in seat:
-            invalid.append(observation_id)
+        author = payload.get("person_author_id")
+        text_sound = True
+        if text:
+            if (
+                not isinstance(text, str)
+                or not text.strip()
+                or payload.get("origin") != PERSON
+                or payload.get("revision_of_id")
+                or payload.get("purged")
+            ):
+                invalid.append(observation_id)
+                text_sound = False
+            else:
+                seat = user_seat(str(payload.get("content", "")))
+                if seat is None or len(text) > len(seat) or text not in seat:
+                    invalid.append(observation_id)
+                    text_sound = False
+        if author:
+            if not isinstance(author, str) or not author.strip() or not text or not text_sound:
+                invalid_authors.append(observation_id)
     if invalid:
         report.findings.append(
             AuditFinding(
@@ -463,6 +470,16 @@ def _check_person_text(report: AuditReport, observations: dict[str, dict[str, An
                 "-",
                 f"{len(invalid)} observation(s) carry a declared person text that is not sound for their turn",
                 tuple(sorted(invalid)),
+            )
+        )
+    if invalid_authors:
+        report.findings.append(
+            AuditFinding(
+                "invalid_person_author",
+                "-",
+                f"{len(invalid_authors)} observation(s) carry a declared person author id that is not sound "
+                "for their turn",
+                tuple(sorted(invalid_authors)),
             )
         )
 

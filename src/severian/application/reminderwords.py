@@ -62,6 +62,7 @@ from severian.domain.models import PERSON, Observation, Trigger, normalize_origi
 
 __all__ = [
     "REMINDERS_FROM_TEXT_SWITCH",
+    "declared_person_author_id",
     "declared_person_text",
     "own_words",
     "person_text_drop_reason",
@@ -117,14 +118,15 @@ def _normalised_text(value: str) -> str:
     return normalized.strip()
 
 
-def person_text_drop_reason(content: str, origin: object, person_text: object) -> str:
+def person_text_drop_reason(content: str, origin: object, person_text: object, *, is_bot: bool = False) -> str:
     """Why a host's declared ``person_text`` is dropped for the normalised saved ``content``; ``""`` when it is kept.
 
     The phrases are stable so a log can name the reason without any text: ``not a person's turn``, ``blank``,
     ``ambiguous turn``, ``not found in the turn``. ``content`` is the normalised saved turn; the declared text is
-    normalised the same way a turn is first (see :func:`declared_person_text`).
+    normalised the same way a turn is first (see :func:`declared_person_text`). ``is_bot`` (the host's
+    ``turn_author`` says the user side is a bot's) makes the turn not a person's turn.
     """
-    if not person_wrote(origin):
+    if is_bot or not person_wrote(origin):
         return "not a person's turn"
     if not isinstance(person_text, str):
         return "blank"
@@ -155,6 +157,23 @@ def declared_person_text(content: str, origin: object, person_text: object) -> s
     if person_text_drop_reason(content, origin, person_text):
         return ""
     return _normalised_text(person_text)
+
+
+def declared_person_author_id(origin: object, person_text: str, person_author_id: object) -> str:
+    """The host's author id to store beside a kept declared ``person_text``; ``""`` otherwise.
+
+    Stored only while the master switch is on, on a ``person`` turn, beside a kept (non-empty) declared person text,
+    and only for a non-empty id (a string, or an int given as its digits). Never read from ``source``.
+    """
+    if not anticipation_enabled() or not person_wrote(origin) or not person_text:
+        return ""
+    if isinstance(person_author_id, bool):
+        return ""
+    if isinstance(person_author_id, int):
+        person_author_id = str(person_author_id)
+    if not isinstance(person_author_id, str):
+        return ""
+    return person_author_id.strip()
 
 
 # A line that says whose words it carries: a double quotation mark of any kind, a word of attribution, or a short

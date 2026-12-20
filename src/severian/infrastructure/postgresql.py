@@ -1638,10 +1638,11 @@ class PostgreSQLBackend(TaskNoteStore):
                     before = connection.execute(select(current).where(*where)).scalar_one_or_none()
                     if before is None or before not in replaceable:
                         continue
-                    # Handoff 2: a row relabelled away from person loses the declared person text with its label.
+                    # Handoff 2: a row relabelled away from person loses the declared person text and author id.
                     merged: dict[str, str] = {"origin": value, "origin_audit_id": aid}
                     if record_type == "observation" and value != PERSON:
                         merged["person_text"] = ""
+                        merged["person_author_id"] = ""
                     result = connection.execute(
                         update(records)
                         .where(*where, current == before)
