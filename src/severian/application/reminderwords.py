@@ -25,7 +25,9 @@ A memory may remind only when all of these hold; anything else is saved and sear
   through the provider's ``sync_turn`` stores nothing), and the boundary kept the text only when contained in the
   saved turn. The memory must be the saved turn or that text, character for character, as it is or with the date
   stamp the write path itself gives it. The reminder shows that text and nothing else, and ``due`` matches on the
-  trigger rebuilt from it;
+  trigger rebuilt from it. With ``SEVERIAN_REMINDER_AUTHORS`` set, only a turn whose stored declared author id
+  (``Observation.person_author_id``) is in the list can remind — the opted-in text rule included; a turn with no
+  stored author id never does;
 * without it (only when ``SEVERIAN_REMINDERS_FROM_TEXT=1`` is set): the turn is not a program's, a bare assistant
   message, or one of Hermes's own notices; only the user's half of it is read, never the assistant's reply; and no
   second ``"assistant:"`` line is typed inside it; the person's message is one plain line: it opens with a letter or
@@ -62,11 +64,13 @@ from severian.domain.models import PERSON, Observation, Trigger, normalize_origi
 
 __all__ = [
     "REMINDERS_FROM_TEXT_SWITCH",
+    "REMINDER_AUTHORS_SWITCH",
     "declared_person_author_id",
     "declared_person_text",
     "own_words",
     "person_text_drop_reason",
     "person_wrote",
+    "reminder_authors",
     "reminder_text",
     "reminder_trigger",
     "reminders_from_text_enabled",
@@ -76,6 +80,9 @@ __all__ = [
 #: ``SEVERIAN_REMINDERS_FROM_TEXT=1`` restores the old text rule for turns saved without a declared ``person_text``.
 #: Off by default: a turn saved without it never reminds. The text rule is a narrowing, not a guarantee.
 REMINDERS_FROM_TEXT_SWITCH = "SEVERIAN_REMINDERS_FROM_TEXT"
+#: ``SEVERIAN_REMINDER_AUTHORS``: comma-separated host author ids; when set, only a turn whose stored declared
+#: author id is in the list can remind (lets the owner use reminders in a shared channel). Unset: no filter.
+REMINDER_AUTHORS_SWITCH = "SEVERIAN_REMINDER_AUTHORS"
 _TRUE = frozenset({"1", "true", "yes", "on"})
 
 
@@ -83,6 +90,12 @@ def reminders_from_text_enabled(env: Mapping[str, str] | None = None) -> bool:
     """Whether the text rule may read a turn saved without a declared ``person_text`` (a narrowing, not a guarantee)."""
     values = os.environ if env is None else env
     return values.get(REMINDERS_FROM_TEXT_SWITCH, "").strip().lower() in _TRUE
+
+
+def reminder_authors(env: Mapping[str, str] | None = None) -> frozenset[str]:
+    """Author ids allowed to remind (``SEVERIAN_REMINDER_AUTHORS``, comma-separated); empty = no filter."""
+    values = os.environ if env is None else env
+    return frozenset(part.strip() for part in values.get(REMINDER_AUTHORS_SWITCH, "").split(",") if part.strip())
 
 
 def person_wrote(origin: object) -> bool:
@@ -214,6 +227,11 @@ def _plain_line(seat: str) -> bool:
 def own_words(observation: Observation) -> str | None:
     """What the person typed in this turn, when that is certain; else ``None`` (see the module text)."""
     if not person_wrote(observation.origin) or observation.revision_of_id is not None:
+        return None
+    # Addendum 1: when SEVERIAN_REMINDER_AUTHORS is set, only a turn whose stored declared author id is listed may
+    # remind (a turn with no stored author id never does). Unset: no filter.
+    allowed = reminder_authors()
+    if allowed and observation.person_author_id not in allowed:
         return None
     # Handoff 2: the host declares the person's own message at the write boundary. With it, that text is the words:
     # any number of lines; a reply is fine, because the quoted message is not in it.

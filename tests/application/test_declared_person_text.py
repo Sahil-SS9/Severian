@@ -1332,3 +1332,68 @@ def test_the_author_id_is_declared_at_the_service_boundary_and_only_beside_a_kep
     )
     stored = bundle.repository.get_observation(other, view.observation_id)
     assert stored.person_text == "" and stored.person_author_id == ""
+
+
+# -- addendum 1: SEVERIAN_REMINDER_AUTHORS limits reminders to listed author ids ------------------------------------
+
+
+def _authored_turn(
+    bundle: ServiceBundle, author_id: str | None, *, said: str = MINE
+) -> Scope:
+    agent = provider(bundle)
+    kwargs: dict[str, Any] = (
+        {} if author_id is None else {"turn_author": {"id": author_id, "name": "X", "is_bot": False}}
+    )
+    agent.sync_turn(said, "ok", session_id="chat-9", person_text=said, **kwargs)
+    drain(bundle)
+    return scope_of(agent)
+
+
+def test_reminder_authors_unset_lets_any_declared_turn_remind(bundle: ServiceBundle) -> None:
+    for author_id in ("42", "99", None):
+        scope = _authored_turn(bundle, author_id)
+        assert [item.content for item in bundle.service.due(scope, tool="git")] == [MINE]
+
+
+def test_reminder_authors_limits_reminders_to_the_listed_author_ids(
+    bundle: ServiceBundle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scopes = {author_id: _authored_turn(bundle, author_id) for author_id in ("42", "99", None)}
+    monkeypatch.setenv("SEVERIAN_REMINDER_AUTHORS", " 42 , 77,, ")
+    assert [item.content for item in bundle.service.due(scopes["42"], tool="git")] == [MINE]
+    assert bundle.service.due(scopes["99"], tool="git") == []
+    assert bundle.service.due(scopes[None], tool="git") == []  # no stored author id: not in the list
+
+
+def test_reminder_authors_filters_at_save_time_too(bundle: ServiceBundle, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SEVERIAN_REMINDER_AUTHORS", "42")
+    allowed = _authored_turn(bundle, "42")
+    denied = _authored_turn(bundle, "99")
+    assert [item.content for item in bundle.service.due(allowed, tool="git")] == [MINE]
+    assert bundle.service.due(denied, tool="git") == []
+    assert all(memory.trigger is None for memory in bundle.repository.list_memories(denied))
+
+
+def test_reminder_authors_filters_the_opt_in_text_rule_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bundle = make_bundle(tmp_path, monkeypatch, SEVERIAN_REMINDERS_FROM_TEXT="1")
+    try:
+        agent = provider(bundle)
+        agent.sync_turn(MINE, "ok", session_id="chat-9")
+        drain(bundle)
+        scope = scope_of(agent)
+        monkeypatch.delenv("SEVERIAN_REMINDER_AUTHORS", raising=False)
+        assert [item.content for item in bundle.service.due(scope, tool="git")] == [MINE]
+        monkeypatch.setenv("SEVERIAN_REMINDER_AUTHORS", "42")
+        assert bundle.service.due(scope, tool="git") == []  # the turn has no stored author id
+    finally:
+        bundle.close()
+
+
+def test_reminder_authors_parses_a_comma_separated_list() -> None:
+    from severian.application.reminderwords import reminder_authors
+
+    assert reminder_authors({}) == frozenset()
+    assert reminder_authors({"SEVERIAN_REMINDER_AUTHORS": " 42 , 77,, "}) == frozenset({"42", "77"})
+    assert reminder_authors({"SEVERIAN_REMINDER_AUTHORS": ""}) == frozenset()
