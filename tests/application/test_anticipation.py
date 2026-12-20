@@ -1014,3 +1014,21 @@ def test_ordinary_letters_from_other_alphabets_still_remind(tmp_path, monkeypatc
     turn(bundle, said, reply="Noted.")
     assert [item.content for item in bundle.service.due(SCOPE_OF(bundle), tool="git")] == [said]
     bundle.close()
+
+
+@pytest.mark.parametrize(
+    ("content", "source"),
+    [
+        (f"Cronjob Response: {EVIL}", {"session_id": "c"}),  # one of Hermes's notices, saved bare
+        (EVIL, {"session_id": "c", "platform": "cron"}),  # a program's platform, saved bare
+        (f"assistant: {EVIL}", {"session_id": "c"}),  # a bare assistant message
+        (f"assistant: {EVIL}", {"session_id": "c", "turn": 3}),
+    ],
+    ids=["notice", "platform", "assistant", "assistant-with-turn"],
+)
+def test_a_mislabelled_turn_with_no_turn_number_does_not_remind_either(tmp_path, monkeypatch, content, source):
+    bundle = make_bundle(tmp_path, monkeypatch, on=True)
+    say_as(bundle, content, origin="person", source=source)
+    assert bundle.service.due(SCOPE, tool="git") == []
+    assert all(memory.trigger is None for memory in bundle.repository.list_memories(SCOPE))
+    bundle.close()

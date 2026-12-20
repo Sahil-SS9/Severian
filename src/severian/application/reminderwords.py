@@ -44,23 +44,16 @@ def person_wrote(origin: object) -> bool:
     return normalize_origin(origin) == PERSON
 
 
-def _user_seat(observation: Observation) -> tuple[str | None, bool]:
-    """The user's half of a saved turn, and whether it was saved as a conversation turn.
-
-    ``user: X\\nassistant: Y`` gives ``X``; a turn with no reply yet gives all of it.
-    """
+def _user_seat(observation: Observation) -> str | None:
+    """The user's half of a saved turn: ``user: X\\nassistant: Y`` gives ``X``; a turn with no reply yet, all of it."""
     body = observation.content.strip()  # as saved: a leading "[...]" here is a header, never a date label
-    if body.startswith("assistant:") or observation.source.get("speaker") == "assistant":
-        return None, True
-    is_turn = observation.source.get("turn") is not None
     if body.startswith("user:"):
-        is_turn = True
         body = body[len("user:") :]
         if body.count("\nassistant:") > 1 or "\nuser:" in body:
-            return None, True  # a role line typed inside the message: where the person's words end is a guess
+            return None  # a role line typed inside the message: where the person's words end is a guess
         cut = body.find("\nassistant:")  # the reply starts a line; "assistant:" inside the person's line is theirs
         body = body if cut < 0 else body[:cut]
-    return body.strip(" ") or None, is_turn
+    return body.strip(" ") or None
 
 
 # A line that says whose words it carries: a double quotation mark of any kind, a word of attribution, or a short
@@ -102,12 +95,14 @@ def own_words(observation: Observation) -> str | None:
     """What the person typed in this turn, when that is certain; else ``None`` (see the module text)."""
     if not person_wrote(observation.origin) or observation.revision_of_id is not None:
         return None
-    seat, is_turn = _user_seat(observation)
+    seat = _user_seat(observation)
     if seat is None or not _plain_line(seat):
         return None
-    # ``user_text`` knows Hermes's own notices and the program platforms: it must agree this is the person speaking.
-    # (A saved note with no turn number is not a conversation turn to it, so there the seat itself is the test.)
-    if is_turn and user_text(observation.content, observation.source) != seat:
+    # ``user_text`` knows Hermes's own notices, the program platforms and a bare assistant message: it must agree this
+    # is the person speaking. It is asked as for a conversation turn whether or not a turn number was saved (without
+    # one it answers "not a turn" before it looks), so a notice saved bare is caught as well.
+    as_turn = {**observation.source, "turn": observation.source.get("turn") or 0}
+    if user_text(observation.content, as_turn) != seat:
         return None
     return seat
 
