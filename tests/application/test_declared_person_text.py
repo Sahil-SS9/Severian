@@ -620,6 +620,41 @@ def test_with_anticipation_unset_the_field_changes_nothing_on_save_recall_or_any
             hits = built.service.search(scope, query="git branch", limit=10)
             assert [hit.content for hit in hits] == [f"user: {MINE}\nassistant: Noted."]
             assert "Reminders" not in agent.prefetch("git branch", tool="git", session_id="chat-9")
+            scope_args = _scope_args(scope)
+            hermes_search = json.loads(agent.handle_tool_call("severian_search", {**scope_args, "query": "git branch"}))
+            assert [hit["content"] for hit in hermes_search["hits"]] == [saved.content]
+            hermes_get = json.loads(
+                agent.handle_tool_call(
+                    "severian_get_observation", {**scope_args, "observation_id": saved.id}
+                )
+            )
+            assert hermes_get["content"] == saved.content
+            server = SeverianMCPServer(service=built.service, gateway=built.gateway)
+            server.handle_message(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}))
+            mcp_search = json.loads(
+                _mcp_call(
+                    server, "severian_search",
+                    {**scope_args, "query": "git branch", "limit": 10, "derive": False}, 2,
+                )
+            )
+            assert [hit["content"] for hit in mcp_search["hits"]] == [saved.content]
+            mcp_get = json.loads(
+                _mcp_call(server, "severian_get_observation", {**scope_args, "observation_id": saved.id}, 3)
+            )
+            assert mcp_get["content"] == saved.content
+            app = create_app(service=built.service, gateway=built.gateway)
+            with TestClient(app) as client:
+                api_get = client.get(f"/api/v1/observations/{saved.id}", params=scope_args)
+                assert api_get.status_code == 200 and api_get.json()["content"] == saved.content
+                api_search = client.post(
+                    "/api/v1/search",
+                    json={"scope": scope_args, "query": "git branch", "limit": 10, "derive": False},
+                )
+                assert [
+                    hit["content"] for hit in api_search.json()["hits"]
+                ] == [saved.content]
+            for surface in (hermes_search, hermes_get, mcp_search, mcp_get, api_get.json(), api_search.json()):
+                assert "person_text" not in json.dumps(surface)
         finally:
             built.close()
 
