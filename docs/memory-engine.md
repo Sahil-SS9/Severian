@@ -29,6 +29,14 @@ A gateway is marked cloud-backed with `is_cloud = True`. The derivation service 
 
 Results are scope-filtered before ranking. Hybrid ranking uses reciprocal rank fusion across lexical and vector results. Every returned result retains `Memory.source_observation_ids`; `ContextAssembler` emits these source IDs with a character budget.
 
+## Confidence
+
+Every memory carries `confidence` in `[0, 1]`, written by the writer and never measured afterwards. Ordinary
+derivation writes `0.5` (including `user_fact` memories), a `message_unit` or a maintenance marker writes `1.0`,
+a dream-merged memory takes its group's similarity, and an erasure tombstone writes `0.0`. Nothing corroborates,
+decays or updates it; search results do not return it and the only reader is the dreaming curation score (a
+salience blend with recency). It is not a truth score and the agent never sees it.
+
 ## Relation validity (S3)
 
 Graph relations carry an optional validity window, and `SEVERIAN_RELATION_EVENT_TIME` (off by default)

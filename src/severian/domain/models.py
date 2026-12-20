@@ -271,6 +271,9 @@ class Memory(BaseModel):
     source_observation_ids: list[str] = Field(min_length=1)
     model_id: str
     prompt_version: str
+    # Written at write time and never measured: ordinary derivation (and the fact pass) stores 0.5, message units
+    # and maintenance markers 1.0, a dream merge its group similarity. Nothing corroborates or decays it, and only
+    # the dreaming curation score reads it; it is not a truth score and search results do not carry it.
     confidence: float = Field(ge=0, le=1)
     revision_of_id: str | None = None
     superseded_by_id: str | None = None
