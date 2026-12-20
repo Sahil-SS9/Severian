@@ -1002,7 +1002,8 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
                     "of a task (replaces the previous note, which stays as history); get: read one task's "
                     "latest state (include_history for earlier ones); list: the tracked tasks, newest first, 50 "
                     "per page, each with its name, time and the first 200 characters (pass next_cursor as cursor "
-                    "for the next page; get returns a task's full text); "
+                    "for the next page; include_stale: true also shows notes hidden as stale; get returns a "
+                    "task's full text); "
                     "clear: stop tracking a task. Notes are working state, not facts: search never shows them."
                 ),
                 "parameters": schema(
@@ -1012,6 +1013,7 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
                         "state": {"type": "string", "minLength": 1, "maxLength": 20000},
                         "metadata": {"type": "object", "default": {}},
                         "include_history": {"type": "boolean", "default": False},
+                        "include_stale": {"type": "boolean", "default": False},
                         "cursor": {"type": "string", "minLength": 1, "maxLength": 400},
                     },
                     ["action"],
@@ -1228,12 +1230,13 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
     # -- internals --------------------------------------------------------
 
     def _task_progress(self, scope: Scope, arguments: dict[str, Any]) -> dict[str, Any]:
-        if set(arguments) - {*_SCOPE_DIMS, "action", "task", "state", "metadata", "include_history", "cursor"}:
+        if set(arguments) - {*_SCOPE_DIMS, "action", "task", "state", "metadata", "include_history", "cursor",
+                             "include_stale"}:
             return {"error": "invalid arguments"}
         action = arguments.get("action")
         if action not in _TASK_ACTIONS:
             return {"error": "action must be one of set, get, list, clear"}
-        if "cursor" in arguments and action != "list":
+        if ("cursor" in arguments or "include_stale" in arguments) and action != "list":
             return {"error": "invalid arguments"}
         if action in _TASK_WRITES and not self._writes_enabled:
             return {"error": "memory writes are disabled in this context"}
@@ -1241,8 +1244,11 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
             cursor = arguments.get("cursor")
             if "cursor" in arguments and not isinstance(cursor, str):
                 return {"error": "invalid cursor"}
+            include_stale = arguments.get("include_stale", False)
+            if not isinstance(include_stale, bool):
+                return {"error": "invalid arguments"}
             try:
-                return self._service.task_note_page(scope, cursor=cursor)
+                return self._service.task_note_page(scope, cursor=cursor, include_stale=include_stale)
             except InvalidCursorError:
                 return {"error": "invalid cursor"}
         task = arguments.get("task")

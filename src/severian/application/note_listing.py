@@ -11,6 +11,12 @@ changes a note.
 ``note_page`` pages a store that can list positions (B-6): it reads every current note's name and time, but only the
 page's own notes in full, so a page costs the same whatever the notes hold. ``note_listing`` pages notes already in
 memory. Both give the same pages.
+
+``SEVERIAN_TASK_NOTE_STALE_DAYS`` (unset = off): when set to a whole number N, a current note not set again for N
+days is left out of ``list`` pages and the page says how many were left out and how to see them (``include_stale``).
+It is a read-time filter on the note's own time: ``get`` still returns the note, setting the task again brings it
+back, and nothing is deleted or rewritten. An invalid value (zero, negative, not a number) is treated as off with
+one warning.
 """
 
 from __future__ import annotations
@@ -18,9 +24,13 @@ from __future__ import annotations
 import base64
 import binascii
 import json
-from collections.abc import Callable, Sequence
+import logging
+import os
+from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from severian.application.eventtime import as_utc
 from severian.domain.models import Scope, TaskNote
 
 if TYPE_CHECKING:
@@ -30,6 +40,49 @@ LIST_PAGE_SIZE = 50
 LIST_PREVIEW_CHARS = 200
 LIST_PAGE_CHAR_BUDGET = 18_000  # characters of entries per page; the envelope and cursor stay well inside 20,000
 MAX_CURSOR_CHARS = 400
+STALE_DAYS_ENV = "SEVERIAN_TASK_NOTE_STALE_DAYS"
+logger = logging.getLogger(__name__)
+_WARNED_INVALID: set[str] = set()
+
+
+def stale_days(env: Mapping[str, str] | None = None) -> int | None:
+    """``SEVERIAN_TASK_NOTE_STALE_DAYS`` as a positive whole number of days, or None when unset or invalid.
+
+    Zero, a negative number and a non-number are treated as off (today's behaviour exactly), with one warning per
+    distinct invalid value so a misconfiguration cannot flood the log on every list call.
+    """
+    values = os.environ if env is None else env
+    raw = values.get(STALE_DAYS_ENV, "").strip()
+    if not raw:
+        return None
+    try:
+        days = int(raw)
+    except ValueError:
+        days = 0
+    if days <= 0:
+        if raw not in _WARNED_INVALID:
+            _WARNED_INVALID.add(raw)
+            logger.warning("%s=%r is not a positive whole number of days; stale task notes stay listed",
+                           STALE_DAYS_ENV, raw)
+        return None
+    return days
+
+
+def _is_stale(created_at: datetime, *, days: int, now: datetime) -> bool:
+    """A current note not set again for ``days`` days: exactly ``days`` old counts as stale."""
+    return as_utc(created_at) <= as_utc(now) - timedelta(days=days)
+
+
+def _with_stale_note(page: dict[str, Any], hidden: int, days: int) -> dict[str, Any]:
+    """Add the count line when stale notes were left out; nothing is added when none were."""
+    if not hidden:
+        return page
+    return {
+        **page,
+        "stale_hidden": hidden,
+        "stale_note": (f"{hidden} task note(s) not set again for {days} day(s) were left out; "
+                       "pass include_stale: true to see them (get still returns any task by name)"),
+    }
 
 
 class InvalidCursorError(ValueError):
@@ -75,31 +128,63 @@ def _entry(note: TaskNote) -> dict[str, Any]:
     }
 
 
-def note_listing(notes: Sequence[TaskNote], *, cursor: str | None = None) -> dict[str, Any]:
+def note_listing(
+    notes: Sequence[TaskNote],
+    *,
+    cursor: str | None = None,
+    stale_days: int | None = None,
+    include_stale: bool = False,
+    now: datetime | None = None,
+) -> dict[str, Any]:
     """One page of ``notes`` as ``{"tasks": [...], "next_cursor": str | None, "total": int}``.
 
-    Raises ``InvalidCursorError`` for a cursor this listing did not produce.
+    With ``stale_days`` set (and ``include_stale`` false), current notes not set again for that many days are left
+    out before paging, and a page that left any out carries ``stale_hidden`` and ``stale_note``. Raises
+    ``InvalidCursorError`` for a cursor this listing did not produce.
     """
-    by_key = {str(index): note for index, note in enumerate(notes)}
+    moment = now if now is not None else datetime.now(UTC)
+    visible = list(notes)
+    hidden = 0
+    if stale_days is not None and not include_stale:
+        kept = [note for note in visible if not _is_stale(note.created_at, days=stale_days, now=moment)]
+        hidden = len(visible) - len(kept)
+        visible = kept
+    by_key = {str(index): note for index, note in enumerate(visible)}
     positions = [(_position(note), key) for key, note in by_key.items()]
-    return _paged(positions, lambda keys: {key: by_key[key] for key in keys}, cursor=cursor, total=len(notes))
+    page = _paged(positions, lambda keys: {key: by_key[key] for key in keys}, cursor=cursor, total=len(visible))
+    return _with_stale_note(page, hidden, stale_days) if stale_days is not None else page
 
 
-def note_page(store: TaskNotePages, scope: Scope, *, cursor: str | None = None) -> dict[str, Any]:
+def note_page(
+    store: TaskNotePages,
+    scope: Scope,
+    *,
+    cursor: str | None = None,
+    stale_days: int | None = None,
+    include_stale: bool = False,
+    now: datetime | None = None,
+) -> dict[str, Any]:
     """One page of the scope's current notes from ``store``, reading only the page's notes in full (B-6).
 
     The positions and the page's notes are two reads. A note set again or cleared in between is no longer current
     under the id that was read: it is left out of this page (a replaced note now sits at a newer position, so it is
-    listed from the top next time, never twice), and the page goes on to the next notes in order.
+    listed from the top next time, never twice), and the page goes on to the next notes in order. Stale notes are
+    filtered on the position's own time, as in ``note_listing``.
     """
-    positions = [
-        ((-created_at.timestamp(), task), note_id) for note_id, task, created_at in store.task_note_positions(scope)
-    ]
+    moment = now if now is not None else datetime.now(UTC)
+    raw = list(store.task_note_positions(scope))
+    hidden = 0
+    if stale_days is not None and not include_stale:
+        kept = [item for item in raw if not _is_stale(item[2], days=stale_days, now=moment)]
+        hidden = len(raw) - len(kept)
+        raw = kept
+    positions = [((-created_at.timestamp(), task), note_id) for note_id, task, created_at in raw]
 
     def fetch(keys: list[str]) -> dict[str, TaskNote]:
         return {note.id: note for note in store.task_notes_by_id(scope, keys)}
 
-    return _paged(positions, fetch, cursor=cursor, total=len(positions))
+    page = _paged(positions, fetch, cursor=cursor, total=len(positions))
+    return _with_stale_note(page, hidden, stale_days) if stale_days is not None else page
 
 
 def _paged(
@@ -146,7 +231,9 @@ __all__ = [
     "LIST_PAGE_CHAR_BUDGET",
     "LIST_PAGE_SIZE",
     "LIST_PREVIEW_CHARS",
+    "STALE_DAYS_ENV",
     "InvalidCursorError",
     "note_listing",
     "note_page",
+    "stale_days",
 ]

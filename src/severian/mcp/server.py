@@ -313,6 +313,7 @@ class TaskProgressArgs(BaseModel):
     state: str | None = Field(default=None)
     metadata: dict[str, Any] = Field(default_factory=dict)
     include_history: bool = False
+    include_stale: bool = False
     cursor: str | None = Field(default=None, min_length=1, max_length=400)
 
     @field_validator("task", "state")
@@ -448,9 +449,9 @@ _TOOLS: tuple[ToolDefinition, ...] = (
         description=(
             "Where you left off on a task, kept across chats and sessions. action: set (needs "
             "state), get, list, clear. list returns 50 tasks a page, newest first, each with its name, "
-            "time and the first 200 characters; pass next_cursor as cursor for the next page, and use "
-            "get for a task's full text. Notes are never returned by severian_search. All scope "
-            "dimensions are mandatory."
+            "time and the first 200 characters; pass next_cursor as cursor for the next page, include_stale: "
+            "true to also show notes hidden as stale, and use get for a task's full text. Notes are never "
+            "returned by severian_search. All scope dimensions are mandatory."
         ),
         input_schema=TaskProgressArgs.model_json_schema(),
     ),
@@ -766,11 +767,11 @@ class SeverianMCPServer:
         args = TaskProgressArgs.model_validate(arguments)
         scope = self._resolve_mcp_scope(args.scope())
         action = args.action
-        if args.cursor is not None and action != "list":
+        if (args.cursor is not None or args.include_stale) and action != "list":
             return _result(_text_content(_safe_json({"error": "invalid arguments"}), is_error=True), request_id)
         if action == "list":
             try:
-                page = self._service.task_note_page(scope, cursor=args.cursor)
+                page = self._service.task_note_page(scope, cursor=args.cursor, include_stale=args.include_stale)
             except InvalidCursorError:
                 return _result(_text_content(_safe_json({"error": "invalid cursor"}), is_error=True), request_id)
             return _result(_text_content(_safe_json(page)), request_id)

@@ -49,7 +49,7 @@ from severian.application.message_units import (
     order_unit_hits,
     prefer_message_units,
 )
-from severian.application.note_listing import note_listing, note_page
+from severian.application.note_listing import note_listing, note_page, stale_days
 from severian.application.ports import CanonicalRepository, LexicalIndex, TaskNotePages, TaskNoteRepository
 from severian.application.projections import ProjectionCoordinator
 from severian.application.purge import PurgePlan, PurgeReport
@@ -535,13 +535,22 @@ class MemoryService:
     def list_task_notes(self, scope: Scope) -> list[TaskNote]:
         return [self._masked_note(note) for note in self._task_notes().list_task_notes(scope)]
 
-    def task_note_page(self, scope: Scope, cursor: str | None = None) -> dict[str, Any]:
-        """One page of ``list`` (see ``note_listing``). Raises ``InvalidCursorError`` for a cursor it never gave out."""
+    def task_note_page(
+        self, scope: Scope, cursor: str | None = None, *, include_stale: bool = False,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """One page of ``list`` (see ``note_listing``). Raises ``InvalidCursorError`` for a cursor it never gave out.
+
+        With ``SEVERIAN_TASK_NOTE_STALE_DAYS`` set, a current note not set again for that many days is left out of
+        the page unless ``include_stale``; ``get_task_note`` still returns it.
+        """
         repository = self._task_notes()
+        days = stale_days()
         if isinstance(repository, TaskNotePages):
-            page = note_page(repository, scope, cursor=cursor)
+            page = note_page(repository, scope, cursor=cursor, stale_days=days, include_stale=include_stale, now=now)
         else:
-            page = note_listing(repository.list_task_notes(scope), cursor=cursor)
+            page = note_listing(repository.list_task_notes(scope), cursor=cursor, stale_days=days,
+                                include_stale=include_stale, now=now)
         if secret_masking_enabled():
             page = {
                 **page,
