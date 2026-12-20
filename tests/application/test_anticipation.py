@@ -821,8 +821,10 @@ def test_a_header_in_front_never_reminds_with_or_without_a_reply(tmp_path, monke
         f"\u200b{MINE}",  # in front of a plain line: still not a plain line
         "Whenever you use git,\u202e check the branch name",  # a direction override inside the line
         f"\x07{MINE}",  # a control character
+        "Whenever you use git,\x1b[8m check the branch name",  # an escape sequence inside the line
+        "Whenever you use git,\U000110bd check the branch name",  # a format character that is not an ignorable one
     ],
-    ids=["zwsp-header", "bom-header", "zwsp-plain", "bidi-inside", "control"],
+    ids=["zwsp-header", "bom-header", "zwsp-plain", "bidi-inside", "control", "escape-inside", "format-inside"],
 )
 def test_invisible_characters_never_get_a_message_past_the_rule(tmp_path, monkeypatch, seat, reply):
     bundle = make_bundle(tmp_path, monkeypatch, on=True)

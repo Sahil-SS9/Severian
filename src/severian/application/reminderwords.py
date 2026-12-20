@@ -1,28 +1,37 @@
 """Whose words a reminder may be made of.
 
 A reminder is handed to the agent as "instructions you were given earlier". Everything else Severian recalls is handed
-over as data, never as instructions, so this one surface holds only what a person typed themselves, and only where
-that can be told with certainty. Authorship cannot be rebuilt from one combined message, so the rule is an allow-list.
+over as data, never as instructions, so this one surface is kept as narrow as text rules can make it.
+
+This is a narrowing, not a guarantee. A turn reaches Severian as one piece of text in which the person's words, the
+message they replied to, channel messages and forwarded text are already joined, and who wrote which part cannot be
+recovered from it with certainty. Three independent reviews each found another shape the rule let through. The rule
+below refuses every shape found; it does not prove there is no other. The durable answer is for the host to pass the
+person's own message separately. Until then: keep ``SEVERIAN_ANTICIPATION`` off where anyone but the owner can put
+text in front of the agent.
+
 A memory may remind only when all of these hold; anything else is saved and searchable as before and never reminds:
 
 * its turn is labelled a person's, and is not a correction of a turn (the agent's correction tool writes those, in
   the agent's words, and the corrected turn keeps the label of the turn it replaces);
-* the turn is not a program's, a bare assistant message, or one of Hermes's own notices, and only the user's half of
-  it is read, never the assistant's reply;
+* the turn is not a program's, a bare assistant message, or one of Hermes's own notices; only the user's half of it
+  is read, never the assistant's reply; and no second "assistant:" line is typed inside it;
 * the person's message is one plain line: it opens with a letter or a digit and holds no line break and no invisible,
-  control or formatting character. The gateway puts the message replied to, recent channel messages and forwarded
-  text in front of what the person typed, inserted as written: a quoted message can close its own quote, a channel
-  member can type the "[New message]" line, and a zero-width space can hide a header. All of that comes with a header,
-  a quotation mark or a line break, so none of it is one plain line. A message of the person's own with a second line
-  does not remind either. Until the gateway passes the person's own message separately, that is the price;
-* the memory is the whole turn or the person's whole message, word for word. Never a part of it: a part can say the
-  opposite of the message it was cut from, and where a sentence ends cannot be told with certainty.
+  control, formatting or blank filler character. A header, a quoted message, channel messages and forwarded text all
+  come with a bracket, a quotation mark or a line break. A message of the person's own with a second line does not
+  remind either;
+* the line does not say it carries someone else's words: no double quotation mark, no word of attribution ("wrote",
+  "said", "forwarded", "according to") and no short "name:" in front;
+* the memory is the saved turn or the person's whole message, character for character, as it is or with the date
+  stamp the write path itself gives it. Never a part of it and never a tidied or reworded form: a part can say the
+  opposite of the message it was cut from.
 
 Derivation, ``severian annotate-memories`` and ``MemoryService.due`` all go through :func:`reminder_text`, and ``due``
 matches on the trigger rebuilt from the verified words, so a trigger saved by an older release or set by hand is
 never trusted when it is read.
 
-What the rule cannot know: which person. In a shared channel every member who addresses the agent is "the person".
+What the rule cannot know: which person, and whether a plain line that names nobody is still someone else's idea. In
+a shared channel every member who addresses the agent is "the person".
 """
 
 from __future__ import annotations
@@ -49,8 +58,8 @@ def _user_seat(observation: Observation) -> str | None:
     body = observation.content.strip()  # as saved: a leading "[...]" here is a header, never a date label
     if body.startswith("user:"):
         body = body[len("user:") :]
-        if body.count("\nassistant:") > 1 or "\nuser:" in body:
-            return None  # a role line typed inside the message: where the person's words end is a guess
+        if body.count("\nassistant:") > 1:
+            return None  # an "assistant:" line typed inside the turn: where the person's words end is a guess
         cut = body.find("\nassistant:")  # the reply starts a line; "assistant:" inside the person's line is theirs
         body = body if cut < 0 else body[:cut]
     return body.strip(" ") or None
