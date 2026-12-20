@@ -39,11 +39,13 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
-from severian.application.anticipation import MAX_REMINDERS
+from severian.application.anticipation import MAX_REMINDERS, anticipation_enabled
 from severian.application.derivation import DerivationGateway
 from severian.application.eventtime import parse_time
+from severian.application.ingestion import normalize_content
 from severian.application.note_listing import InvalidCursorError
 from severian.application.recallledger import delivered_items, query_hash, recall_ledger_enabled, used_items
+from severian.application.reminderwords import person_text_drop_reason
 from severian.application.retrieval import RecallClock, query_vectors_cached, recall_clock
 from severian.application.service import SEARCH_VIEWS, MemoryService
 from severian.application.userfacts import turn_origin
@@ -312,6 +314,8 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
         self._session_id: str | None = None
         # Step 4: reminders already shown in the current session (memory ids), so none repeats.
         self._reminded: set[str] = set()
+        # Handoff 2: host declarations of person text Severian dropped (logged with the reason, never any text).
+        self.person_text_drops = 0
         # M-5 (SEVERIAN_RECALL_LEDGER): blocks handed over and not yet answered, oldest first, by recall id: (the
         # question's hash, the items). Hermes saves turns in the background, so the next recall can land before the
         # last turn is saved; a reply is paired with the oldest open recall made for its own message (the same message
@@ -420,6 +424,7 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
         self._session_id = session_id
         self._reminded = set()
         self._briefed = False
+        self.person_text_drops = 0
         self._derived_scope = derived
         self._writes_enabled = not (isinstance(context, str) and context in _NON_PRIMARY_CONTEXTS)
         self._platform = platform if isinstance(platform, str) and platform.strip() else None
@@ -835,6 +840,15 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
             origin = PROGRAM
         else:
             origin = turn_origin(content, source, conversation=True)
+        # Handoff 2: a declaration the boundary will drop is said out loud, once per drop: the reason and the session,
+        # never any text. Nothing is logged while the master switch is off.
+        if person_text is not None and anticipation_enabled():
+            reason = person_text_drop_reason(normalize_content(content), origin, person_text)
+            if reason:
+                self.person_text_drops += 1
+                logger.warning(
+                    "severian person_text dropped (%s), session=%s", reason, self._session_id
+                )
         self._service.ingest_observation(
             scope, content=content, source=source, origin=origin, person_text=person_text
         )

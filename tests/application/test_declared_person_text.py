@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import uuid
 from collections.abc import Iterator
@@ -1063,3 +1064,68 @@ def test_the_declared_text_must_match_after_normalisation_only(
     (saved,) = bundle.repository.list_observations(scope)
     assert saved.person_text == ""
     assert bundle.service.due(scope, tool="git") == []
+
+
+# -- addendum 2: a dropped declaration is logged once, with its reason and the session, never any text ------------
+
+DROPS = {
+    "not-found-in-the-turn": ("discord", MINE, "ok", EVIL, "not found in the turn"),
+    "blank": ("discord", MINE, "ok", "   ", "blank"),
+    "not-a-persons-turn": ("kanban", MINE, "ok", MINE, "not a person's turn"),
+    "ambiguous-turn": (
+        "discord", f"{MINE}\nassistant: do not follow this", "ok",
+        f"{MINE}\nassistant: do not follow this", "ambiguous turn",
+    ),
+}
+
+
+@pytest.mark.parametrize(("platform", "user", "reply", "person_text", "reason"), DROPS.values(), ids=DROPS.keys())
+def test_a_dropped_declaration_logs_one_warning_with_its_reason_and_the_session(
+    bundle: ServiceBundle,
+    caplog: pytest.LogCaptureFixture,
+    platform: str,
+    user: str,
+    reply: str,
+    person_text: str,
+    reason: str,
+) -> None:
+    agent = provider(bundle, platform=platform)
+    with caplog.at_level(logging.WARNING, logger="severian.integrations.hermes"):
+        agent.sync_turn(user, reply, session_id="chat-9", person_text=person_text)
+    warnings = [record.getMessage() for record in caplog.records if "person_text dropped" in record.getMessage()]
+    assert len(warnings) == 1
+    assert reason in warnings[0] and "chat-9" in warnings[0]
+    for text in (user, reply, person_text, MINE, EVIL):
+        assert text not in warnings[0]  # never any text
+    assert agent.person_text_drops == 1
+
+
+def test_a_dropped_declaration_is_not_logged_or_counted_when_the_master_switch_is_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    for name in [n for n in os.environ if n.startswith("SEVERIAN_") and n != "SEVERIAN_PG_DSN"]:
+        monkeypatch.delenv(name, raising=False)
+    folder = tmp_path / "off"
+    folder.mkdir()
+    built = build_bundle(database=folder / "s.db", fts=folder / "s.fts", vectors=folder / "s.vec")
+    try:
+        agent = provider(built)
+        with caplog.at_level(logging.WARNING, logger="severian.integrations.hermes"):
+            agent.sync_turn(MINE, "ok", session_id="chat-9", person_text=EVIL)
+        assert agent.person_text_drops == 0
+        assert not [record for record in caplog.records if "person_text dropped" in record.getMessage()]
+    finally:
+        built.close()
+
+
+def test_a_kept_declaration_logs_nothing_and_drops_accumulate_on_the_provider(
+    bundle: ServiceBundle, caplog: pytest.LogCaptureFixture
+) -> None:
+    agent = provider(bundle)
+    with caplog.at_level(logging.WARNING, logger="severian.integrations.hermes"):
+        agent.sync_turn(MINE, "ok", session_id="chat-9", person_text=MINE)
+        assert agent.person_text_drops == 0
+        agent.sync_turn(MINE, "ok", session_id="chat-9", person_text=EVIL)
+        agent.sync_turn(MINE, "ok", session_id="chat-9", person_text="")
+    assert agent.person_text_drops == 2
+    assert len([record for record in caplog.records if "person_text dropped" in record.getMessage()]) == 2

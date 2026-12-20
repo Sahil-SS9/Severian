@@ -61,6 +61,7 @@ __all__ = [
     "REMINDERS_FROM_TEXT_SWITCH",
     "declared_person_text",
     "own_words",
+    "person_text_drop_reason",
     "person_wrote",
     "reminder_text",
     "reminder_trigger",
@@ -113,27 +114,44 @@ def _normalised_text(value: str) -> str:
     return normalized.strip()
 
 
+def person_text_drop_reason(content: str, origin: object, person_text: object) -> str:
+    """Why a host's declared ``person_text`` is dropped for the normalised saved ``content``; ``""`` when it is kept.
+
+    The phrases are stable so a log can name the reason without any text: ``not a person's turn``, ``blank``,
+    ``ambiguous turn``, ``not found in the turn``. ``content`` is the normalised saved turn; the declared text is
+    normalised the same way a turn is first (see :func:`declared_person_text`).
+    """
+    if not person_wrote(origin):
+        return "not a person's turn"
+    if not isinstance(person_text, str):
+        return "blank"
+    text = _normalised_text(person_text)
+    if not text:
+        return "blank"
+    seat = user_seat(content)
+    if seat is None:
+        return "ambiguous turn"
+    if len(text) > len(seat) or text not in seat:
+        return "not found in the turn"
+    return ""
+
+
 def declared_person_text(content: str, origin: object, person_text: object) -> str:
     """The message a host declared as the person's own for ``content``, normalised as a turn is, or ``""`` when it
     cannot be kept.
 
     Fail closed (store nothing; the turn itself is still saved): the master switch ``SEVERIAN_ANTICIPATION`` is off,
     the turn is not labelled ``person``, the value is not a string, empty after normalising, longer than the user's
-    seat of the saved turn, or not contained in that seat character for character. ``content`` is the normalised
-    saved turn; the declared text is normalised the same way first, and that normalised form is what is stored and
-    shown (so an ellipsis, a non-breaking space, full-width characters or Windows line endings do not stop a match).
+    seat of the saved turn, or not contained in that seat character for character (see
+    :func:`person_text_drop_reason`). ``content`` is the normalised saved turn; the declared text is normalised the
+    same way first, and that normalised form is what is stored and shown (so an ellipsis, a non-breaking space,
+    full-width characters or Windows line endings do not stop a match).
     """
-    if not anticipation_enabled() or not person_wrote(origin):
+    if not anticipation_enabled() or not isinstance(person_text, str):
         return ""
-    if not isinstance(person_text, str):
+    if person_text_drop_reason(content, origin, person_text):
         return ""
-    text = _normalised_text(person_text)
-    if not text:
-        return ""
-    seat = user_seat(content)
-    if seat is None or len(text) > len(seat) or text not in seat:
-        return ""
-    return text
+    return _normalised_text(person_text)
 
 
 # A line that says whose words it carries: a double quotation mark of any kind, a word of attribution, or a short
