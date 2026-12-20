@@ -269,6 +269,7 @@ class MemoryService:
             update={
                 "content": mask_secrets(observation.content),
                 "raw_content": mask_secrets(observation.raw_content),
+                "person_text": mask_secrets(observation.person_text),
             }
         )
 

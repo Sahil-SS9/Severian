@@ -49,8 +49,10 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from severian.application.reminderwords import user_seat
 from severian.domain.models import (
     ERASED,
+    PERSON,
     PURGE_MARKER,
     AuditEvent,
     Collection,
@@ -97,7 +99,8 @@ RELATION_PROVENANCE_KEY = "retracted_for_ids"
 # byte-identical to its source.
 LEGACY_DEFAULTED_KEYS: dict[str, tuple[str, ...]] = {
     # M-1: ``origin`` (who wrote it). A row exported before labels existed has none and reads as unlabelled.
-    "observation": ("purged", "origin"),
+    # Handoff 2: ``person_text`` (the host-declared person message). A row exported before it existed reads as "".
+    "observation": ("purged", "origin", "person_text"),
     "entity": ("purged",),
     "memory": (
         "purged", "occurred_at", "occurred_until", "cues", "trigger", "valid_until", "replaced_by_id", "origin",
@@ -117,7 +120,7 @@ def _with_legacy_defaults(kind: str, model: type[Any], payload: dict[str, Any]) 
     return filled
 # Payload metadata that can carry text: a purged row must have emptied it.
 _PURGE_EMPTY_FIELDS: dict[str, tuple[tuple[str, Any], ...]] = {
-    "observation": (("source", {}), ("attachments", [])),
+    "observation": (("source", {}), ("attachments", []), ("person_text", "")),
     "memory": (("cues", []), ("trigger", None)),
 }
 
@@ -260,6 +263,28 @@ def _recompute_identity(kind: str, payload: dict[str, Any]) -> str | None:
     return None
 
 
+def _person_text_problem(payload: dict[str, Any]) -> str | None:
+    """Why an observation's declared ``person_text`` is not sound for its turn, or ``None`` when it is (or is absent).
+
+    Handoff 2: the host declares the person's own message at the write boundary, and it is kept only on a person's
+    active turn and only when contained in the user's seat of that turn. A snapshot that carries anything else
+    would make a reminder out of text the turn never held.
+    """
+    text = payload.get("person_text")
+    if not text:
+        return None
+    if not isinstance(text, str) or not text.strip():
+        return "person_text must be non-empty text when set"
+    if payload.get("origin") != PERSON:
+        return "person_text belongs only on a person's turn"
+    if payload.get("revision_of_id"):
+        return "person_text belongs only on a turn, never on a correction"
+    seat = user_seat(str(payload.get("content", "")))
+    if seat is None or len(text) > len(seat) or text not in seat:
+        return "person_text must be contained in the user's seat of its turn"
+    return None
+
+
 def _validate_record(item: dict[str, Any], index: int) -> dict[str, Any]:
     """Validate one snapshot record and return its parsed payload."""
     if not isinstance(item, dict):
@@ -344,6 +369,12 @@ def _validate_record(item: dict[str, Any], index: int) -> dict[str, Any]:
             superseded = kind != "entity" and payload.get("superseded_by_id") is not None
             if key is not None or not superseded:
                 raise ValueError(f"record {index}: payload metadata identity mismatch")
+
+    # Handoff 2: a declared person message must be sound for its turn (absent or "" is allowed).
+    if kind == "observation":
+        problem = _person_text_problem(payload)
+        if problem is not None:
+            raise ValueError(f"record {index}: {problem}")
 
     # Status values.
     if kind == "job" and item.get("status") not in JOB_STATUSES:

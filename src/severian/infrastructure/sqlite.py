@@ -45,6 +45,7 @@ from severian.application.purge import (
 from severian.domain.errors import ConflictError, NotFoundError
 from severian.domain.models import (
     ERASED,
+    PERSON,
     SINGLE_VALUED_PREDICATES,
     AuditEvent,
     Collection,
@@ -1502,10 +1503,14 @@ class SQLiteRepository(TaskNoteStore):
                     ).scalar_one_or_none()
                     if before is None or before not in replaceable:
                         continue
+                    # Handoff 2: a row relabelled away from person loses the declared person text with its label.
+                    dropped = ["$.person_text", ""] if record_type == "observation" and value != PERSON else []
                     result = connection.execute(
                         update(records)
                         .where(*where, func.coalesce(func.json_extract(records.c.payload, "$.origin"), "") == before)
-                        .values(payload=func.json_set(records.c.payload, "$.origin", value, "$.origin_audit_id", aid))
+                        .values(payload=func.json_set(
+                            records.c.payload, "$.origin", value, "$.origin_audit_id", aid, *dropped
+                        ))
                     )
                     if result.rowcount:
                         counts[f"{record_type}s" if record_type == "observation" else "memories"] += result.rowcount

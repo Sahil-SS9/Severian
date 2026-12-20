@@ -222,7 +222,7 @@ def _never_active(current: str | None) -> str:
 
 
 def scrub_observation(observation: Observation) -> Observation:
-    """The purged form of an observation: marker text, marker digests, no metadata."""
+    """The purged form of an observation: marker text, marker digests, no metadata, no declared person text."""
     digest = purge_marker_hash()
     return observation.model_copy(
         update={
@@ -232,6 +232,7 @@ def scrub_observation(observation: Observation) -> Observation:
             "raw_hash": digest,
             "source": {},
             "attachments": [],
+            "person_text": "",  # Handoff 2: the declared message is scrubbed with the content
             "purged": True,
             "superseded_by_id": _never_active(observation.superseded_by_id),
         }

@@ -151,6 +151,7 @@ class _FakeRepository:
                 "content": content,
                 "revision_of_id": original.id,
                 "superseded_by_id": ERASED if tombstone else None,
+                "person_text": "",  # Handoff 2: a correction never carries the declared text forward
             }
         )
         self._observations[self._key(scope, revision.id)] = revision
@@ -219,8 +220,11 @@ class _FakeRepository:
                 found = store.get(key)
                 last_ok = only_from_audit is None or found is not None and found.origin_audit_id == only_from_audit
                 if found is not None and found.origin in set(replace) and last_ok:
-                    store[key] = found.model_copy(  # type: ignore[assignment]
-                        update={"origin": value, "origin_audit_id": audit_id or "fake-audit"})
+                    update: dict[str, object] = {"origin": value, "origin_audit_id": audit_id or "fake-audit"}
+                    # Handoff 2: a row relabelled away from person loses the declared person text with its label.
+                    if store is self._observations and value != "person":
+                        update["person_text"] = ""
+                    store[key] = found.model_copy(update=update)  # type: ignore[assignment]
                     counts[name] += 1
         return counts
 
@@ -1010,3 +1014,18 @@ def test_sqlite_store_permissions_are_user_private(tmp_path: Path):
     mode = stat.S_IMODE(os.stat(db).st_mode)
     assert mode & 0o077 == 0  # no group/other bits
     assert mode == 0o600
+
+
+def test_fake_backend_revision_and_relabel_drop_the_declared_text() -> None:
+    """Handoff 2: the fake clears person_text on a revision and when a row is relabelled away from person."""
+    repository = _FakeRepository()
+    scope = _scope()
+    observation = Observation(scope=scope, content="user: hi\nassistant: ok", origin="person", person_text="hi")
+    repository.add_observation(observation)
+    revision = repository.revise_observation(scope, observation.id, "new content")
+    assert revision.person_text == ""
+    counts = repository.label_origins(
+        scope, observations={observation.id: "program"}, memories={}, replace=("person",)
+    )
+    assert counts["observations"] == 1
+    assert repository.get_observation(scope, observation.id).person_text == ""

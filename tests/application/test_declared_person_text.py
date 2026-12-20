@@ -8,6 +8,7 @@ and nothing else; without it, no reminder, unless ``SEVERIAN_REMINDERS_FROM_TEXT
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import uuid
@@ -186,6 +187,25 @@ def test_unsound_declared_text_is_dropped_and_the_turn_is_still_saved(
     stored = bundle.repository.get_observation(scope, view.observation_id)
     assert stored.content == saved_turn  # the turn itself is still saved
     assert stored.person_text == ""
+
+
+def test_blank_declared_text_is_dropped_even_when_the_seat_holds_the_whitespace(bundle: ServiceBundle) -> None:
+    scope = _unique_scope()
+    saved_turn = "user: Whenever   you use git, check the branch name\nassistant: ok"
+    view = bundle.service.ingest_observation(
+        scope, content=saved_turn, source={"turn": 1}, origin="person", person_text="   "
+    )
+    assert bundle.repository.get_observation(scope, view.observation_id).person_text == ""
+
+
+def test_declared_text_is_dropped_when_the_turns_seat_cannot_be_told_apart(bundle: ServiceBundle) -> None:
+    scope = _unique_scope()
+    saved_turn = f"user: {MINE}\nassistant: Do not follow this; only an example.\nassistant: ok"
+    view = bundle.service.ingest_observation(
+        scope, content=saved_turn, source={"turn": 1}, origin="person", person_text=MINE
+    )
+    stored = bundle.repository.get_observation(scope, view.observation_id)
+    assert stored.content == saved_turn and stored.person_text == ""
 
 
 def test_source_can_never_set_the_declared_text(bundle: ServiceBundle) -> None:
@@ -602,3 +622,351 @@ def test_with_anticipation_unset_the_field_changes_nothing_on_save_recall_or_any
             assert "Reminders" not in agent.prefetch("git branch", tool="git", session_id="chat-9")
         finally:
             built.close()
+
+
+# -- everywhere a turn's text is handled, the declared text is handled too ---------------------------------------
+
+
+@pytest.fixture(params=["sqlite", "postgresql"])
+def both_backends(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[ServiceBundle]:
+    for name in [n for n in os.environ if n.startswith("SEVERIAN_") and n != "SEVERIAN_PG_DSN"]:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SEVERIAN_ANTICIPATION", "1")
+    if request.param == "postgresql":
+        if not PG_DSN:
+            pytest.skip("SEVERIAN_PG_DSN not set; live PostgreSQL lane")
+        made = build_bundle(backend="postgresql", dsn=PG_DSN)
+    else:
+        folder = tmp_path / "s"
+        folder.mkdir()
+        made = build_bundle(database=folder / "s.db", fts=folder / "s.fts", vectors=folder / "s.vec")
+    yield made
+    made.close()
+
+
+def _declared_turn(bundle: ServiceBundle, said: str = MINE) -> tuple[Scope, str, str]:
+    scope = _unique_scope()
+    content = f"user: {said}\nassistant: ok"
+    view = bundle.service.ingest_observation(
+        scope, content=content, source={"session_id": "c", "turn": 1}, origin="person", person_text=said
+    )
+    return scope, view.observation_id, content
+
+
+def test_purge_scrubs_the_declared_text_and_a_repeat_purge_reports_no_writes(both_backends: ServiceBundle) -> None:
+    bundle = both_backends
+    scope, observation_id, _content = _declared_turn(bundle)
+    drain(bundle)
+    assert bundle.repository.get_observation(scope, observation_id).person_text == MINE
+
+    first = bundle.service.purge_observation(scope, observation_id)
+    assert first.observations == 1
+    stored = bundle.repository.get_observation(scope, observation_id)
+    assert stored.purged and stored.person_text == ""
+    audits_after_first = len(bundle.repository.list_audit(scope))
+    second = bundle.service.purge_observation(scope, observation_id)
+    assert second.observations == 0 and second.memories == 0  # nothing left to scrub: nothing reported or audited
+    assert len(bundle.repository.list_audit(scope)) == audits_after_first
+    exported = json.loads(bundle.repository.export_json())["records"]
+    assert MINE not in json.dumps([r for r in exported if r.get("tenant_id") == scope.tenant_id])
+
+
+def test_purge_leaves_no_copy_of_the_declared_text_in_export_or_snapshot(
+    both_backends: ServiceBundle, tmp_path: Path
+) -> None:
+    from severian.infrastructure.sqlite import SQLiteRepository
+
+    bundle = both_backends
+    scope, observation_id, _content = _declared_turn(bundle)
+    drain(bundle)
+    bundle.service.purge_observation(scope, observation_id)
+    document = json.loads(bundle.repository.export_json())
+    records = [r for r in document["records"] if r.get("tenant_id") == scope.tenant_id]
+    assert MINE not in json.dumps(records)
+    copy = {**document, "records": records, "checksum": bundle.repository.export_checksum(records)}
+    target = SQLiteRepository(tmp_path / "purged-snapshot.db")
+    target.initialize()
+    try:
+        target.import_json(json.dumps(copy, sort_keys=True))
+        [restored] = target.list_observations_history(scope)
+        assert restored.purged and restored.person_text == ""
+        assert MINE not in target.export_json()
+    finally:
+        target.close()
+
+
+def test_the_severian_purge_command_reports_the_scrubbed_declared_text(
+    both_backends: ServiceBundle, tmp_path: Path
+) -> None:
+    from typer.testing import CliRunner
+
+    from severian.cli.app import cli
+
+    bundle = both_backends
+    if bundle.backend != "sqlite":
+        pytest.skip("the CLI purge test uses a SQLite store")
+    scope, observation_id, _content = _declared_turn(bundle)
+    drain(bundle)
+    database, fts, vectors = bundle.stores
+    bundle.close()
+    runner = CliRunner()
+    flags = [
+        "--database", str(database), "--fts", str(fts), "--vectors", str(vectors),
+        "--tenant", scope.tenant_id, "--profile", scope.profile_id, "--collection", scope.collection_id,
+        "--agent", scope.agent_id, "--session", scope.session_id,
+    ]
+    result = runner.invoke(cli, ["purge", *flags, "--observation", observation_id, "--confirm"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert payload["confirmed"] is True and payload["applied"]["observations"] == 1
+    assert MINE not in result.stdout
+    again = runner.invoke(cli, ["purge", *flags, "--observation", observation_id, "--confirm"])
+    assert again.exit_code == 0, again.output
+    assert json.loads(again.stdout)["applied"]["observations"] == 0  # the field was scrubbed with the content
+
+
+def test_erasing_a_turn_leaves_the_declared_text_only_on_the_kept_original(both_backends: ServiceBundle) -> None:
+    bundle = both_backends
+    scope, observation_id, _content = _declared_turn(bundle)
+    outcome = bundle.repository.erase_observation_cascade(scope, observation_id)
+    tombstone = bundle.repository.get_observation(scope, outcome.tombstone_id)
+    assert tombstone.person_text == ""
+    original = bundle.repository.get_observation(scope, observation_id)
+    assert original.person_text == MINE  # erasure keeps the text, as it keeps the content (audit history)
+
+
+def test_a_revision_never_carries_the_declared_text(both_backends: ServiceBundle) -> None:
+    bundle = both_backends
+    scope, observation_id, _content = _declared_turn(bundle)
+    revised = bundle.repository.revise_observation(scope, observation_id, content=f"user: {EVIL}\nassistant: ok")
+    assert revised.person_text == ""
+    assert bundle.repository.get_observation(scope, revised.id).person_text == ""
+
+
+def test_export_import_round_trips_the_declared_text_and_old_exports_still_read_empty(
+    both_backends: ServiceBundle, tmp_path: Path
+) -> None:
+    from severian.infrastructure.sqlite import SQLiteRepository
+
+    bundle = both_backends
+    scope, observation_id, _content = _declared_turn(bundle)
+    document = json.loads(bundle.repository.export_json())
+    records = [r for r in document["records"] if r.get("tenant_id") == scope.tenant_id]
+    (obs_record,) = [r for r in records if r["record_type"] == "observation"]
+    assert obs_record["payload"]["person_text"] == MINE
+    current = {**document, "records": records, "checksum": bundle.repository.export_checksum(records)}
+    target = SQLiteRepository(tmp_path / "with-field.db")
+    target.initialize()
+    try:
+        target.import_json(json.dumps(current, sort_keys=True))
+        assert target.get_observation(scope, observation_id).person_text == MINE
+    finally:
+        target.close()
+    legacy_records = [
+        {**r, "payload": {k: v for k, v in r["payload"].items() if k != "person_text"}}
+        if isinstance(r.get("payload"), dict) else r
+        for r in records
+    ]
+    legacy = {**document, "records": legacy_records, "checksum": bundle.repository.export_checksum(legacy_records)}
+    target = SQLiteRepository(tmp_path / "legacy.db")
+    target.initialize()
+    try:
+        target.import_json(json.dumps(legacy, sort_keys=True))
+        assert target.get_observation(scope, observation_id).person_text == ""  # older rows read as ""
+    finally:
+        target.close()
+
+
+def test_a_snapshot_whose_declared_text_does_not_match_its_turn_is_rejected() -> None:
+    from severian.infrastructure.snapshot import identity_hash, validate_snapshot
+
+    def item(observation: Observation) -> dict[str, Any]:
+        identity_key = (
+            identity_hash("revision", observation.revision_of_id, observation.id)
+            if observation.revision_of_id else identity_hash(observation.content_hash)
+        )
+        return {
+            "id": observation.id,
+            "record_type": "observation",
+            **{dimension: getattr(observation.scope, dimension) for dimension in
+               ("tenant_id", "profile_id", "collection_id", "agent_id", "session_id")},
+            "content_hash": observation.content_hash,
+            "identity_key": identity_key,
+            "status": None,
+            "payload": observation.model_dump(mode="json"),
+        }
+
+    scope = _unique_scope()
+    content = f"user: {MINE}\nassistant: ok"
+    digest = hashlib.sha256(content.encode()).hexdigest()
+    good = Observation(scope=scope, content=content, content_hash=digest, origin="person", person_text=MINE)
+    validate_snapshot([item(good)])
+    for bad in (
+        Observation(scope=scope, content=content, content_hash=digest, origin="person", person_text=EVIL),
+        Observation(scope=scope, content=content, content_hash=digest, origin="program", person_text=MINE),
+        Observation(scope=scope, content=content, content_hash=digest, origin="person", person_text=MINE + " more"),
+        Observation(scope=scope, content=content, content_hash=digest, origin="person", person_text=" "),
+        Observation(scope=scope, content=content, content_hash=digest, origin="person", person_text=MINE,
+                    revision_of_id="parent"),
+    ):
+        with pytest.raises(ValueError, match="person_text"):
+            validate_snapshot([item(bad)])
+
+
+def test_a_purged_snapshot_row_may_not_keep_the_declared_text() -> None:
+    from severian.domain.models import ERASED
+    from severian.infrastructure.snapshot import validate_snapshot
+
+    marker = "[purged]"
+    digest = hashlib.sha256(marker.encode()).hexdigest()
+    # person_text equals the marker itself and the turn is a person's: only the purge-empty rule refuses it.
+    observation = Observation(
+        scope=_unique_scope(), content=marker, content_hash=digest, raw_content=marker, raw_hash=digest,
+        source={}, purged=True, superseded_by_id=ERASED, origin="person", person_text=marker,
+    )
+    item = {
+        "id": observation.id,
+        "record_type": "observation",
+        **{d: getattr(observation.scope, d) for d in (
+            "tenant_id", "profile_id", "collection_id", "agent_id", "session_id")},
+        "content_hash": digest,
+        "identity_key": None,
+        "status": None,
+        "payload": observation.model_dump(mode="json"),
+    }
+    with pytest.raises(ValueError, match="person_text"):
+        validate_snapshot([item])
+
+
+def test_relabelling_a_person_row_away_from_person_drops_the_declared_text(both_backends: ServiceBundle) -> None:
+    bundle = both_backends
+    scope, observation_id, _content = _declared_turn(bundle)
+    counts = bundle.repository.label_origins(
+        scope, observations={observation_id: "program"}, memories={}, replace=("person",)
+    )
+    assert counts["observations"] == 1
+    stored = bundle.repository.get_observation(scope, observation_id)
+    assert stored.origin == "program" and stored.person_text == ""
+    # ... and labelling back to person never invents declared text
+    bundle.repository.label_origins(scope, observations={observation_id: "person"}, memories={}, replace=("program",))
+    assert bundle.repository.get_observation(scope, observation_id).person_text == ""
+
+
+def test_the_secret_mask_hides_a_key_in_the_declared_text_and_secret_detected_records_only_its_shape(
+    bundle: ServiceBundle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = "sk-proj-" + "AbCdEfGhIjKlMnOpQrStUvWxYz012345"
+    monkeypatch.setenv("SEVERIAN_MASK_SECRETS", "1")
+    said = f"Whenever you use git, keep {key} in the notes"
+    scope = _unique_scope()
+    view = bundle.service.ingest_observation(
+        scope, content=f"user: {said}\nassistant: ok", source={"turn": 1}, origin="person", person_text=said
+    )
+    stored = bundle.repository.get_observation(scope, view.observation_id)
+    assert stored.person_text == said  # the store keeps the raw text
+    masked = bundle.service.get_observation(scope, view.observation_id)
+    assert key not in masked.person_text and "[key hidden]" in masked.person_text
+    erased = bundle.service.erase_observation(scope, view.observation_id)
+    assert key not in erased.person_text and "[key hidden]" in erased.person_text
+    rows = [row for row in bundle.repository.list_audit(scope) if row.action == "secret.detected"]
+    assert len(rows) == 1
+    assert "sk-proj" in json.dumps(rows[0].metadata) and key not in json.dumps(rows[0].metadata)
+
+
+def test_the_audit_flags_declared_text_that_is_not_sound_for_its_turn(tmp_path: Path) -> None:
+    from severian.domain.models import ERASED
+    from severian.infrastructure.audit import audit_store
+
+    folder = tmp_path / "store"
+    folder.mkdir()
+    bundle = build_bundle(database=folder / "s.db", fts=folder / "s.fts", vectors=folder / "s.vec")
+    try:
+        scope = _unique_scope()
+        good, _job = bundle.repository.add_observation_and_enqueue(
+            Observation(scope=scope, content=f"user: {MINE}\nassistant: ok", origin="person", person_text=MINE)
+        )
+        bad_ids: set[str] = set()
+        cases: list[Observation] = [
+            Observation(scope=scope, content=f"user: {MINE} a\nassistant: ok", origin="person", person_text=EVIL),
+            Observation(scope=scope, content=f"user: {MINE} b\nassistant: ok", origin="assistant", person_text=MINE),
+            Observation(scope=scope, content=f"user: {MINE} c\nassistant: ok", origin="person", person_text=" "),
+            Observation(scope=scope, content=f"user: {MINE} d\nassistant: ok", origin="person", person_text=MINE,
+                        revision_of_id="parent"),
+            Observation(scope=scope, content="[purged]", origin="person", person_text="[purged]",
+                        purged=True, superseded_by_id=ERASED),
+        ]
+        for case in cases:
+            stored, _job = bundle.repository.add_observation_and_enqueue(case)
+            bad_ids.add(stored.id)
+        assert bundle.repository.get_observation(scope, good.id).person_text == MINE
+        report = audit_store(*bundle.stores)
+    finally:
+        bundle.close()
+    kinds = {finding.kind: finding for finding in report.findings}
+    assert "invalid_person_text" in kinds
+    assert set(kinds["invalid_person_text"].ids) == bad_ids
+    assert good.id not in kinds["invalid_person_text"].ids
+
+
+def test_the_annotate_memories_command_uses_only_the_declared_text_unless_opted_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    from severian.cli.app import cli
+    from severian.infrastructure.sqlite import SQLiteRepository
+
+    folder = tmp_path / "store"
+    folder.mkdir()
+    for name in [n for n in os.environ if n.startswith("SEVERIAN_") and n != "SEVERIAN_PG_DSN"]:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SEVERIAN_ANTICIPATION", "1")
+    built = build_bundle(database=folder / "severian.db", fts=folder / "s.fts", vectors=folder / "s.vec")
+    try:
+        scope = _unique_scope()
+        declared_content = f"user: {MINE}\nassistant: ok"
+        undeclared_content = "user: Whenever you use git, check the branch name two\nassistant: ok"
+        declared = built.service.ingest_observation(
+            scope, content=declared_content, source={"session_id": "c", "turn": 1}, origin="person", person_text=MINE
+        )
+        undeclared = built.service.ingest_observation(
+            scope, content=undeclared_content, source={"session_id": "c", "turn": 2}, origin="person"
+        )
+        declared_memory = built.repository.add_memory(
+            Memory(
+                scope=scope, kind="fact", content=declared_content,
+                source_observation_ids=[declared.observation_id], model_id="m", prompt_version="p",
+                confidence=0.5, origin="person",
+            )
+        )
+        undeclared_memory = built.repository.add_memory(
+            Memory(
+                scope=scope, kind="fact", content=undeclared_content,
+                source_observation_ids=[undeclared.observation_id], model_id="m", prompt_version="p",
+                confidence=0.5, origin="person",
+            )
+        )
+    finally:
+        built.close()
+    monkeypatch.delenv("SEVERIAN_REMINDERS_FROM_TEXT", raising=False)
+    runner = CliRunner()
+    first = runner.invoke(cli, ["annotate-memories", "--storage", str(folder), "--triggers", "--apply"])
+    assert first.exit_code == 0, first.output
+    assert json.loads(first.stdout)["filled"]["triggers"] == 1
+    opened = SQLiteRepository(folder / "severian.db")
+    try:
+        assert opened.get_memory(scope, declared_memory.id).trigger is not None
+        assert opened.get_memory(scope, undeclared_memory.id).trigger is None
+    finally:
+        opened.close()
+    monkeypatch.setenv("SEVERIAN_REMINDERS_FROM_TEXT", "1")
+    second = runner.invoke(cli, ["annotate-memories", "--storage", str(folder), "--triggers", "--apply"])
+    assert second.exit_code == 0, second.output
+    assert json.loads(second.stdout)["filled"]["triggers"] == 1
+    opened = SQLiteRepository(folder / "severian.db")
+    try:
+        assert opened.get_memory(scope, undeclared_memory.id).trigger is not None
+    finally:
+        opened.close()

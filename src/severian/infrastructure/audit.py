@@ -30,8 +30,9 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from severian.application.reminderwords import user_seat
 from severian.application.visibility import program_hidden_payload
-from severian.domain.models import ERASED, Scope
+from severian.domain.models import ERASED, PERSON, Scope
 
 __all__ = ["AuditFinding", "AuditReport", "audit_store", "repair_store"]
 
@@ -134,6 +135,7 @@ def audit_store(database: Path, fts: Path, vectors: Path, *, now: datetime | Non
         memories: dict[str, dict[str, Any]] = {}
         memory_scope: dict[str, ScopeKey] = {}
         observations: dict[str, str | None] = {}
+        observation_payloads: dict[str, dict[str, Any]] = {}
         observation_scope: dict[str, ScopeKey] = {}
         relations: list[tuple[ScopeKey, dict[str, Any]]] = []
         entities: set[str] = set()
@@ -155,6 +157,7 @@ def audit_store(database: Path, fts: Path, vectors: Path, *, now: datetime | Non
                 memory_scope[rid] = key
             elif kind == "observation":
                 observations[rid] = payload.get("superseded_by_id")
+                observation_payloads[rid] = payload
                 observation_scope[rid] = key
             elif kind == "relation":
                 relations.append((key, payload))
@@ -209,6 +212,7 @@ def audit_store(database: Path, fts: Path, vectors: Path, *, now: datetime | Non
 
     _check_sources(report, memories, memory_scope, observations, relations, entities)
     _check_truth_chains(report, memories, memory_scope, observation_scope)
+    _check_person_text(report, observation_payloads)
 
     lexical_ids: dict[ScopeKey, set[str]] = {}
     cue_ids: dict[ScopeKey, set[str]] = {}
@@ -425,6 +429,42 @@ def _check_sources(
 
 
 _SOURCE_REVISED = "source-rev:"
+
+
+def _check_person_text(report: AuditReport, observations: dict[str, dict[str, Any]]) -> None:
+    """Flag a declared ``person_text`` that is not sound for its turn (Handoff 2).
+
+    The host declares the person's own message at the write boundary; Severian keeps it only on a person's turn, not
+    on a correction, and only when contained in the user's seat of the saved turn. A row that breaks that (hand
+    edited, imported from outside, or written by a bug) would make a reminder out of text the turn never held, so it
+    is reported (ids only).
+    """
+    invalid: list[str] = []
+    for observation_id, payload in observations.items():
+        text = payload.get("person_text")
+        if not text:
+            continue
+        if (
+            not isinstance(text, str)
+            or not text.strip()
+            or payload.get("origin") != PERSON
+            or payload.get("revision_of_id")
+            or payload.get("purged")
+        ):
+            invalid.append(observation_id)
+            continue
+        seat = user_seat(str(payload.get("content", "")))
+        if seat is None or len(text) > len(seat) or text not in seat:
+            invalid.append(observation_id)
+    if invalid:
+        report.findings.append(
+            AuditFinding(
+                "invalid_person_text",
+                "-",
+                f"{len(invalid)} observation(s) carry a declared person text that is not sound for their turn",
+                tuple(sorted(invalid)),
+            )
+        )
 
 
 def _replacement_is_sound(
