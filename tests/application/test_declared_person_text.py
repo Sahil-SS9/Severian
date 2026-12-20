@@ -1005,3 +1005,61 @@ def test_the_annotate_memories_command_uses_only_the_declared_text_unless_opted_
         assert opened.get_memory(scope, undeclared_memory.id).trigger is not None
     finally:
         opened.close()
+
+
+# -- addendum 2: the declared text is normalised like the saved turn ----------------------------------------------
+
+NORMALISED_TURNS = {
+    "ellipsis": (
+        "Whenever you use git\u2026 check the branch name",
+        "Whenever you use git... check the branch name",
+    ),
+    "non-breaking-space": (
+        "Whenever you use\u00a0git, check the branch name",
+        "Whenever you use git, check the branch name",
+    ),
+    "crlf-line-endings": (
+        "Whenever you use git,\r\ncheck the branch name",
+        "Whenever you use git,\ncheck the branch name",
+    ),
+}
+
+
+@pytest.mark.parametrize(("said", "shown"), NORMALISED_TURNS.values(), ids=NORMALISED_TURNS.keys())
+def test_the_declared_text_is_normalised_like_the_saved_turn(
+    bundle: ServiceBundle, said: str, shown: str
+) -> None:
+    agent = turn(bundle, said, "Noted.", person_text=said)
+    scope = scope_of(agent)
+    (saved,) = bundle.repository.list_observations(scope)
+    assert saved.person_text == shown  # what is stored is the normalised form
+    assert saved.content == f"user: {shown}\nassistant: Noted."
+    due = bundle.service.due(scope, message="whenever you use git")
+    assert [item.content for item in due] == [shown]  # what is shown is what is stored
+    block = agent.prefetch("whenever you use git", session_id="chat-9")
+    assert shown in block.split("[Reminders:", 1)[1]
+
+
+ONLY_ANOTHER_CHANGE_MATCHES = {
+    "case-differs": (
+        "Whenever you use git, check the branch name",
+        "whenever you use git, check the branch name",
+    ),
+    "spaces-differ": (
+        "Whenever you use git, check the branch name",
+        "Whenever you use  git, check the branch name",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("seat", "person_text"), ONLY_ANOTHER_CHANGE_MATCHES.values(), ids=ONLY_ANOTHER_CHANGE_MATCHES.keys()
+)
+def test_the_declared_text_must_match_after_normalisation_only(
+    bundle: ServiceBundle, seat: str, person_text: str
+) -> None:
+    agent = turn(bundle, seat, "ok", person_text=person_text)
+    scope = scope_of(agent)
+    (saved,) = bundle.repository.list_observations(scope)
+    assert saved.person_text == ""
+    assert bundle.service.due(scope, tool="git") == []

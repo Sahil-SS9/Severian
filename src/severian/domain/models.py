@@ -215,11 +215,11 @@ class Observation(BaseModel):
     # The id of the ``origin.*`` audit row that last changed ``origin`` (audit N03): a revert acts only on rows whose
     # last change is the audit it reverses. ``""`` = never relabelled.
     origin_audit_id: str = ""
-    # Handoff 2: the person's own message for this turn, exactly as the host gave it. Declared by the host at the
-    # write boundary (``SeverianMemoryProvider.sync_turn``), only on a ``person`` turn and only when sound for the
-    # saved turn (see ``reminderwords.declared_person_text``); a reminder is made from this text and nothing else.
-    # Never read from ``source`` or model output. ``""`` = not declared (older rows, or a turn the host did not
-    # declare): never reminds.
+    # Handoff 2: the person's own message for this turn, as the host declared it and normalised the way the saved turn
+    # is (NFKC, LF line endings, trimmed). Declared by the host at the write boundary
+    # (``SeverianMemoryProvider.sync_turn``), only on a ``person`` turn and only when sound for the saved turn (see
+    # ``reminderwords.declared_person_text``); a reminder is made from this text and nothing else. Never read from
+    # ``source`` or model output. ``""`` = not declared (older rows, or a turn the host did not declare): never reminds.
     person_text: str = ""
 
     @field_validator("origin", mode="before")

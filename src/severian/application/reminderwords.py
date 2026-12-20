@@ -18,11 +18,11 @@ A memory may remind only when all of these hold; anything else is saved and sear
 
 * its turn is labelled a person's, and is not a correction of a turn (the agent's correction tool writes those, in
   the agent's words, and the corrected turn keeps the label of the turn it replaces);
-* with a declared ``person_text`` present: the words are that text, as given (any number of lines; a reply is fine,
-  because the quoted message is not in it), the turn is not a program's, a bare assistant message or one of Hermes's
-  own notices, and the memory is the saved turn or that text, character for character, as it is or with the date
-  stamp the write path itself gives it. The reminder shows that text and nothing else, and ``due`` matches on the
-  trigger rebuilt from it;
+* with a declared ``person_text`` present: the words are that text (normalised as the saved turn is: NFKC, LF line
+  endings, trimmed; any number of lines; a reply is fine, because the quoted message is not in it), the turn is not
+  a program's, a bare assistant message or one of Hermes's own notices, and the memory is the saved turn or that
+  text, character for character, as it is or with the date stamp the write path itself gives it. The reminder shows
+  that text and nothing else, and ``due`` matches on the trigger rebuilt from it;
 * without it (only when ``SEVERIAN_REMINDERS_FROM_TEXT=1`` is set): the turn is not a program's, a bare assistant
   message, or one of Hermes's own notices; only the user's half of it is read, never the assistant's reply; and no
   second ``"assistant:"`` line is typed inside it; the person's message is one plain line: it opens with a letter or
@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import os
 import re
+import unicodedata
 from collections.abc import Mapping
 
 from severian.application.anticipation import anticipation_enabled, extract_trigger
@@ -104,21 +105,35 @@ def _user_seat(observation: Observation) -> str | None:
     return user_seat(observation.content)
 
 
+def _normalised_text(value: str) -> str:
+    """``value`` normalised the way ``ingestion.normalize_content`` normalises a saved turn: NFKC, LF line endings
+    (not CRLF / CR), trimmed."""
+    normalized = unicodedata.normalize("NFKC", value)
+    normalized = normalized.replace("\r\n", "\n").replace("\r", "\n")
+    return normalized.strip()
+
+
 def declared_person_text(content: str, origin: object, person_text: object) -> str:
-    """The message a host declared as the person's own for ``content``, or ``""`` when it cannot be kept.
+    """The message a host declared as the person's own for ``content``, normalised as a turn is, or ``""`` when it
+    cannot be kept.
 
     Fail closed (store nothing; the turn itself is still saved): the master switch ``SEVERIAN_ANTICIPATION`` is off,
-    the turn is not labelled ``person``, the value is not a string, empty after trimming, longer than the user's seat
-    of the saved turn, or not contained in that seat character for character.
+    the turn is not labelled ``person``, the value is not a string, empty after normalising, longer than the user's
+    seat of the saved turn, or not contained in that seat character for character. ``content`` is the normalised
+    saved turn; the declared text is normalised the same way first, and that normalised form is what is stored and
+    shown (so an ellipsis, a non-breaking space, full-width characters or Windows line endings do not stop a match).
     """
     if not anticipation_enabled() or not person_wrote(origin):
         return ""
-    if not isinstance(person_text, str) or not person_text.strip():
+    if not isinstance(person_text, str):
+        return ""
+    text = _normalised_text(person_text)
+    if not text:
         return ""
     seat = user_seat(content)
-    if seat is None or len(person_text) > len(seat) or person_text not in seat:
+    if seat is None or len(text) > len(seat) or text not in seat:
         return ""
-    return person_text
+    return text
 
 
 # A line that says whose words it carries: a double quotation mark of any kind, a word of attribution, or a short
