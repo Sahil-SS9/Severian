@@ -1631,20 +1631,22 @@ def doctor(
         "--scratch",
         help="Where a cold store's private copy is made (default: the user's cache folder, not /tmp).",
     ),
+    days: int = typer.Option(7, "--days", min=1, help="How many days of recall ledger rows to count."),
 ) -> None:
     """One read-only report on whether this installation is healthy.
 
     Versions of every part it can see, the embedding sidecar's own description of itself (model, memory, callers),
-    waiting and dead-lettered jobs, whether the search indexes match the store, and the store's consistency. It changes
-    nothing. Every check ends as ok, warn, fault or not_run, and a check that could not run (no sidecar configured, a
-    store file missing) is never reported as a fault. Exit code 1 only when a fault is found.
+    waiting and dead-lettered jobs, whether the search indexes match the store, the store's consistency, and the
+    recall ledger's counts from its existing audit rows (last --days days). It changes nothing. Every check ends as
+    ok, warn, fault or not_run, and a check that could not run (no sidecar configured, a store file missing) is never
+    reported as a fault. Exit code 1 only when a fault is found.
     """
     from severian.infrastructure.doctor import default_scratch, run_doctor
 
     owned = scratch is None
     if scratch is None:
         scratch = default_scratch("doctor")  # B-5: the user's cache folder, not the RAM-backed /tmp
-    report = run_doctor(database, fts, vectors, socket_path=socket, scratch=scratch, create_scratch=owned)
+    report = run_doctor(database, fts, vectors, socket_path=socket, days=days, scratch=scratch, create_scratch=owned)
     _emit(report.to_dict())
     if not report.ok:
         raise typer.Exit(code=1)

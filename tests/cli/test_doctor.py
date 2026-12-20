@@ -15,6 +15,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import uuid
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
@@ -27,7 +28,7 @@ from typer.testing import CliRunner
 from severian.application.worker import DerivationWorker
 from severian.cli.app import cli
 from severian.composition import build_bundle
-from severian.domain.models import Scope
+from severian.domain.models import AuditEvent, Scope
 from severian.infrastructure import doctor
 from severian.infrastructure.doctor import FAULT, NOT_RUN, OK, WARN, DoctorReport, run_doctor
 from severian.infrastructure.embedding_daemon import EmbeddingSocketDaemon
@@ -117,7 +118,8 @@ def test_a_healthy_store_has_no_fault_and_says_what_it_could_not_check(
     assert the(report, "jobs").status == OK and the(report, "index").status == OK and the(report, "store").status == OK
     assert the(report, "versions").status == OK
     assert the(report, "sidecar").status == NOT_RUN and "no sidecar socket" in the(report, "sidecar").detail
-    assert the(report, "recall").status == NOT_RUN
+    assert the(report, "recall", "ledger").status == OK
+    assert the(report, "recall", "timings").status == NOT_RUN
     shape = report.to_dict()
     assert shape["format"] == "severian-doctor-v1" and shape["ok"] is True
     assert shape["summary"][FAULT] == 0 and shape["summary"][NOT_RUN] == 2 and "could not run" in shape["verdict"]
@@ -405,8 +407,8 @@ def snapshot(store: Store) -> dict[str, str]:
     return {name: digest for name, (_size, digest) in store.files().items()}
 
 
-def check_data(report: DoctorReport, area: str) -> dict[str, Any]:
-    data: dict[str, Any] = the(report, area).data
+def check_data(report: DoctorReport, area: str, name: str | None = None) -> dict[str, Any]:
+    data: dict[str, Any] = the(report, area, name).data
     return data
 
 
@@ -427,6 +429,7 @@ def test_a_cold_store_is_read_through_a_private_copy_and_nothing_is_left_behind(
     assert list(scratch.iterdir()) == []  # the copy is gone
     for area in ("jobs", "index", "store"):
         assert check_data(report, area)["read"]["mode"] == "private copy"
+    assert check_data(report, "recall", "ledger")["read"]["mode"] == "private copy"
     assert the(report, "index").status == OK
 
 
@@ -668,6 +671,102 @@ def test_the_index_check_says_whether_the_turn_index_is_on(store: Store) -> None
 
 
 def test_the_recall_line_is_not_a_stale_promise(store: Store) -> None:
-    detail = the(store.run(), "recall").detail
+    detail = the(store.run(), "recall", "timings").detail
     assert "branches merge" not in detail
     assert "last_recall_timings" in detail and "SEVERIAN_RECALL_DEADLINE_MS" in detail
+
+
+# -- the recall ledger section (batch 2, 20/12) -----------------------------------------------------
+
+
+def add_audit(store: Store, action: str, metadata: dict[str, Any], *, at: datetime,
+              recall_id: str | None = None) -> str:
+    """Append one audit event the way the ledger's writer does, with a chosen time."""
+    event = AuditEvent(scope=SCOPE, action=action, target_id=recall_id or str(uuid.uuid4()), metadata=metadata,
+                       created_at=at)
+    with closing(sqlite3.connect(store.database)) as connection:
+        connection.execute(
+            "INSERT INTO records (id, record_type, tenant_id, profile_id, collection_id, agent_id, session_id, payload)"
+            " VALUES (?, 'audit', ?, ?, ?, ?, ?, ?)",
+            (event.id, SCOPE.tenant_id, SCOPE.profile_id, SCOPE.collection_id, SCOPE.agent_id, SCOPE.session_id,
+             json.dumps(event.model_dump(mode="json"))),
+        )
+        connection.commit()
+    return event.id
+
+
+def seed_recalls(store: Store) -> None:
+    """In the last 7 days: r1 delivered 3 items and 1 was used; r2 delivered 0. Ten days ago: r3, outside the window."""
+    add_audit(store, "recall.delivered",
+              {"ids": ["m1", "m2", "m3"], "items": 3, "chars": 120, "query_sha": "a" * 16, "session": "s"},
+              at=NOW - timedelta(days=1), recall_id="r1")
+    add_audit(store, "recall.used", {"used": ["m1"], "delivered": 3}, at=NOW - timedelta(days=1), recall_id="r1")
+    add_audit(store, "recall.delivered",
+              {"ids": [], "items": 0, "chars": 0, "query_sha": "b" * 16, "session": "s"},
+              at=NOW - timedelta(days=2), recall_id="r2")
+    add_audit(store, "recall.used", {"used": [], "delivered": 0}, at=NOW - timedelta(days=2), recall_id="r2")
+    add_audit(store, "recall.delivered",
+              {"ids": ["m9"], "items": 5, "chars": 50, "query_sha": "c" * 16, "session": "s"},
+              at=NOW - timedelta(days=10), recall_id="r3")
+    add_audit(store, "recall.used", {"used": ["m9"], "delivered": 5}, at=NOW - timedelta(days=10), recall_id="r3")
+
+
+def test_the_recall_section_counts_deliveries_uses_empties_and_per_day(store: Store) -> None:
+    seed_recalls(store)
+    check = the(store.run(), "recall", "ledger")
+    assert check.status == OK
+    data = check.data
+    assert data["days"] == 7
+    assert data["recalls"] == 2 and data["items_delivered"] == 3
+    assert data["recalls_with_any_used"] == 1 and data["items_used"] == 1
+    assert data["empty_recalls"] == 1 and data["empty_rate"] == 0.5 and data["deadline_hits"] == "not recorded"
+    per_day = {entry["date"]: entry for entry in data["per_day"]}
+    assert set(per_day) == {f"2026-12-{day:02d}" for day in range(3, 11)}
+    assert per_day["2026-12-09"] == {"date": "2026-12-09", "recalls": 1, "items": 3, "items_used": 1}
+    assert per_day["2026-12-08"] == {"date": "2026-12-08", "recalls": 1, "items": 0, "items_used": 0}
+    assert per_day["2026-12-10"]["recalls"] == 0
+    assert "2 recall" in check.detail and "3 item" in check.detail and "1 recall" in check.detail
+    assert "undercounts" in check.detail and "not recorded" in check.detail and "2026-12-09" in check.detail
+
+
+def test_the_recall_section_honours_days_and_the_window_is_inclusive(store: Store) -> None:
+    seed_recalls(store)
+    one = the(store.run(days=1), "recall", "ledger")
+    assert one.data["days"] == 1 and one.data["recalls"] == 1 and one.data["items_delivered"] == 3
+    assert one.data["recalls_with_any_used"] == 1 and one.data["items_used"] == 1
+    assert one.data["empty_recalls"] == 0 and one.data["empty_rate"] == 0.0
+    assert {entry["date"] for entry in one.data["per_day"]} == {"2026-12-09", "2026-12-10"}
+
+
+def test_the_recall_section_says_none_when_nothing_was_recorded(store: Store) -> None:
+    check = the(store.run(), "recall", "ledger")
+    assert check.status == OK and check.data["recalls"] == 0 and check.data["items_delivered"] == 0
+    assert check.data["empty_rate"] is None and check.data["deadline_hits"] == "not recorded"
+    assert check.data["per_day"] and all(entry["recalls"] == 0 for entry in check.data["per_day"])
+    assert "no recalls" in check.detail and "undercounts" in check.detail and "not recorded" in check.detail
+
+
+def test_the_recall_section_leaves_a_cold_store_untouched(store: Store, tmp_path: Path) -> None:
+    seed_recalls(store)
+    before = snapshot(store)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    report = store.run(scratch=scratch)
+    assert snapshot(store) == before and list(scratch.iterdir()) == []
+    ledger = check_data(report, "recall", "ledger")
+    assert ledger["read"]["mode"] == "private copy" and ledger["recalls"] == 2
+
+
+def test_the_doctor_command_takes_days(store: Store) -> None:
+    moment = datetime.now(UTC)
+    add_audit(store, "recall.delivered",
+              {"ids": ["m1"], "items": 1, "chars": 10, "query_sha": "a" * 16, "session": "s"},
+              at=moment - timedelta(hours=1), recall_id="recent")
+    add_audit(store, "recall.delivered",
+              {"ids": ["m2"], "items": 2, "chars": 20, "query_sha": "b" * 16, "session": "s"},
+              at=moment - timedelta(days=3), recall_id="older")
+    result = CliRunner().invoke(cli, ["doctor", *flags(store), "--days", "1"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    ledger = next(c for c in payload["checks"] if c["area"] == "recall" and c["name"] == "ledger")
+    assert ledger["data"]["days"] == 1 and ledger["data"]["recalls"] == 1

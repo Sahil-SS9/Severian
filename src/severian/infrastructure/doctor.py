@@ -10,8 +10,8 @@ It reads and changes nothing. Every check ends in one of four states, and the di
 
 Areas: ``versions`` (every part it can see), ``sidecar`` (the shared embedding sidecar's ``describe``), ``jobs``
 (waiting jobs, the oldest, dead letters, stuck leases), ``index`` (do the search indexes match the store?), ``store``
-(the store's own consistency) and ``recall`` (timings, owned by the recall-speed work and joined when the branches
-merge).
+(the store's own consistency) and ``recall`` (the recall ledger's counts from its existing audit rows, and timings,
+owned by the recall-speed work and joined when the branches merge).
 
 The store is read through SQLite read-only connections, so no SQL it runs can change a row. That alone is not "reads
 nothing on disk": opening a WAL-mode database read-only creates its ``-wal`` and ``-shm`` files when they are missing.
@@ -37,7 +37,7 @@ from collections import Counter
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -433,6 +433,7 @@ def _not_run_store(reason: str) -> list[Check]:
         Check("jobs", "waiting jobs", NOT_RUN, reason),
         Check("index", "index match", NOT_RUN, reason),
         Check("store", "consistency", NOT_RUN, reason),
+        Check("recall", "ledger", NOT_RUN, reason),
     ]
 
 
@@ -442,6 +443,7 @@ def check_store(
     vectors: Path,
     *,
     now: datetime,
+    days: int = 7,
     scratch: Path | None = None,
     create_scratch: bool = False,
 ) -> list[Check]:
@@ -450,6 +452,7 @@ def check_store(
             report = audit_store(paths[0], paths[1], paths[2], now=now)
             pending = _oldest_pending(paths[0], now)
             turn_index = _turn_index(paths[0])
+            recall = _recall_summary(paths[0], now=now, days=days)
     except FileNotFoundError as error:
         return _not_run_store(f"a store file was not found ({error}), so the store could not be read")
     except Exception as error:  # noqa: BLE001 - "could not read" is not a finding about the store
@@ -501,7 +504,106 @@ def check_store(
             Check("store", "consistency", OK, "no memory lost its source and no replacement chain is broken",
                   {"read": read})
         )
+    checks.append(Check("recall", "ledger", OK, _recall_detail(recall), {**recall, "read": read}))
     return checks
+
+
+# -- the recall ledger: numbers from its existing audit rows ---------------------------------------
+
+RECALL_ACTIONS = ("recall.delivered", "recall.used")
+
+
+def _recall_summary(database: Path, *, now: datetime, days: int) -> dict[str, Any]:
+    """Recall ledger totals over ``[now - days, now]`` from existing ``recall.delivered`` / ``recall.used`` rows.
+
+    Counts only: the ledger stored ids and counts, never text. ``used`` counts replies that cited an item id or
+    reused six words of its text, so it undercounts. A recall stopped by ``SEVERIAN_RECALL_DEADLINE_MS`` leaves no
+    durable row (only a log line and process memory), so deadline hits are not recorded.
+    """
+    since = now - timedelta(days=days)
+    with closing(sqlite3.connect(f"file:{database.resolve()}?mode=ro", uri=True, timeout=30)) as connection:
+        connection.execute("PRAGMA query_only=ON")
+        rows = connection.execute(
+            "SELECT payload FROM records WHERE record_type = 'audit' "
+            "AND json_extract(payload, '$.action') IN (?, ?)",
+            RECALL_ACTIONS,
+        ).fetchall()
+    delivered: dict[str, tuple[datetime, dict[str, Any]]] = {}
+    used: dict[str, tuple[datetime, dict[str, Any]]] = {}
+    for (raw,) in rows:
+        event = json.loads(raw)
+        try:
+            when = datetime.fromisoformat(str(event.get("created_at", "")).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        when = when.replace(tzinfo=UTC) if when.tzinfo is None else when.astimezone(UTC)
+        if when < since or when > now:
+            continue
+        metadata = event.get("metadata") or {}
+        if event.get("action") == "recall.delivered":
+            delivered[str(event.get("target_id", ""))] = (when, metadata)
+        else:
+            used[str(event.get("target_id", ""))] = (when, metadata)
+    recalls = len(delivered)
+    items_delivered = sum(int(meta.get("items", 0) or 0) for _when, meta in delivered.values())
+    empty_recalls = sum(1 for _when, meta in delivered.values() if int(meta.get("items", 0) or 0) == 0)
+    recalls_with_any_used = 0
+    items_used = 0
+    per_day_recalls: Counter[str] = Counter()
+    per_day_items: Counter[str] = Counter()
+    per_day_used: Counter[str] = Counter()
+    for when, meta in delivered.values():
+        day_name = when.date().isoformat()
+        per_day_recalls[day_name] += 1
+        per_day_items[day_name] += int(meta.get("items", 0) or 0)
+    for recall_id in delivered:
+        answer = used.get(recall_id)
+        if answer is None:
+            continue
+        used_ids = answer[1].get("used") or []
+        count = len(used_ids) if isinstance(used_ids, list) else 0
+        if count:
+            recalls_with_any_used += 1
+            items_used += count
+            per_day_used[answer[0].date().isoformat()] += count
+    per_day: list[dict[str, Any]] = []
+    cursor_day = since.date()
+    while cursor_day <= now.date():
+        iso = cursor_day.isoformat()
+        per_day.append({"date": iso, "recalls": per_day_recalls.get(iso, 0),
+                        "items": per_day_items.get(iso, 0), "items_used": per_day_used.get(iso, 0)})
+        cursor_day += timedelta(days=1)
+    return {
+        "days": days,
+        "since": since.isoformat(),
+        "recalls": recalls,
+        "items_delivered": items_delivered,
+        "recalls_with_any_used": recalls_with_any_used,
+        "items_used": items_used,
+        "empty_recalls": empty_recalls,
+        "empty_rate": round(empty_recalls / recalls, 4) if recalls else None,
+        "per_day": per_day,
+        "deadline_hits": "not recorded",
+        "used_note": "used counts citations and reused wording only, so it undercounts",
+    }
+
+
+def _recall_detail(summary: dict[str, Any]) -> str:
+    recalls, days = summary["recalls"], summary["days"]
+    if recalls == 0:
+        head = (f"no recalls recorded in the last {days} day(s) (the recall ledger writes only while "
+                "SEVERIAN_RECALL_LEDGER is on)")
+    else:
+        head = (f"last {days} day(s): {recalls} recall(s), {summary['items_delivered']} item(s) handed over, "
+                f"{summary['recalls_with_any_used']} recall(s) with any item used, {summary['items_used']} item(s) "
+                f"used, {summary['empty_recalls']} empty ({round((summary['empty_rate'] or 0.0) * 100)}%)")
+    active = [entry for entry in summary["per_day"] if entry["recalls"] or entry["items_used"]]
+    per_day = "; ".join(
+        f"{entry['date']}: {entry['recalls']} recall(s), {entry['items']} item(s), {entry['items_used']} used"
+        for entry in active
+    ) or "none"
+    return (f"{head}; per day: {per_day}; 'used' counts replies that cited an item id or reused six words of its "
+            "text only, so it undercounts; deadline hits: not recorded")
 
 
 def _turn_index(database: Path) -> dict[str, Any]:
@@ -532,6 +634,7 @@ def run_doctor(
     *,
     socket_path: str | None = None,
     now: datetime | None = None,
+    days: int = 7,
     scratch: Path | None = None,
     create_scratch: bool = False,
 ) -> DoctorReport:
@@ -539,7 +642,7 @@ def run_doctor(
     checks = [
         *check_versions(),
         *check_sidecar(socket_path, local_version=_package_version("severian")),
-        *check_store(database, fts, vectors, now=moment, scratch=scratch, create_scratch=create_scratch),
+        *check_store(database, fts, vectors, now=moment, days=days, scratch=scratch, create_scratch=create_scratch),
         *check_recall(),
     ]
     return DoctorReport(tuple(checks))

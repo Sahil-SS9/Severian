@@ -91,6 +91,38 @@ def test_off_records_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     bundle.close()
 
 
+def test_an_empty_recall_is_recorded_with_zero_items_when_the_ledger_is_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bundle = _bundle(tmp_path, monkeypatch, ledger=True)
+    provider = SeverianMemoryProvider(service=bundle.service, gateway=bundle.gateway, max_context_chars=4000)
+    provider.initialize(session_id="shared", **SCOPE)
+    assert provider.prefetch("where is my kayak?", session_id="shared") == ""
+    rows = _rows(bundle, "recall.delivered")
+    assert len(rows) == 1
+    meta = rows[0].metadata
+    assert meta["items"] == 0 and meta["ids"] == [] and meta["chars"] == 0
+    assert len(meta["query_sha"]) == 16
+    provider.sync_turn("where is my kayak?", "Nothing comes to mind.")
+    assert _rows(bundle, "recall.used") == []  # nothing was handed over for a reply to use
+    bundle.close()
+
+
+def test_an_empty_recall_writes_nothing_with_the_ledger_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    bundle = _bundle(tmp_path, monkeypatch, ledger=False)
+    provider = SeverianMemoryProvider(service=bundle.service, gateway=bundle.gateway, max_context_chars=4000)
+    provider.initialize(session_id="shared", **SCOPE)
+    assert provider.prefetch("where is my kayak?", session_id="shared") == ""
+    assert _rows(bundle, "recall.delivered") == [] and _rows(bundle, "recall.used") == []
+    bundle.close()
+
+
+def test_a_blank_query_is_not_a_recall_and_records_nothing(made) -> None:  # type: ignore[no-untyped-def]
+    bundle, provider = made
+    assert provider.prefetch("   ", session_id="shared") == ""
+    assert _rows(bundle, "recall.delivered") == []
+
+
 def test_a_failed_record_never_breaks_a_recall(made, monkeypatch: pytest.MonkeyPatch) -> None:  # type: ignore[no-untyped-def]
     bundle, provider = made
 

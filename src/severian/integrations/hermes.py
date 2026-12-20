@@ -609,12 +609,16 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
         return f"{BRIEFING_HEADER.format(profile=profile)}\n{block}" if block else ""
 
     def _record_delivery(self, query: str, context: str) -> None:
-        """M-5: note what this recall handed over (ids and counts). Never lets a failure reach the recall."""
-        if not context or not self._writes_enabled or not recall_ledger_enabled():
+        """M-5: note what this recall handed over (ids and counts), including an empty recall (``items: 0``).
+
+        A blank query makes no recall and records nothing; with the ledger off nothing is written. Never lets a
+        failure reach the recall.
+        """
+        if not self._writes_enabled or not recall_ledger_enabled():
             return
-        items = delivered_items(context)
-        if not items:
+        if not isinstance(query, str) or not query.strip():
             return
+        items = delivered_items(context) if context else []
         recall_id = str(uuid.uuid4())
         key = query_hash(query)
         metadata = {"ids": [cited for cited, _text in items], "items": len(items), "chars": len(context),
@@ -625,6 +629,8 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
         except Exception:
             logger.warning("severian recall ledger: could not record a delivery", exc_info=True)
             return
+        if not items:
+            return  # nothing was handed over, so no reply can be paired as having used it
         with self._deliveries_lock:
             self._deliveries[recall_id] = (key, items)
             while len(self._deliveries) > _OPEN_DELIVERIES:
