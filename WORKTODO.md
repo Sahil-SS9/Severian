@@ -568,3 +568,29 @@ change, not done here. The release-gate on/off benchmark runs with the version-b
   say "remind me" / "next time I" / "whenever I" all mean "tell me again". Backfilled, the rules would give 1,190
   memories a trigger, nearly all from pasted reports and bot replies. Evidence:
   `~/docs/severian-programme/evidence/feature-tests-2026-12/RESULTS.md`.
+
+## Recorded 20/12/26: built since 0.6.11, on main, unreleased
+
+All off by default unless stated. Details are in the changelog's Unreleased section.
+
+- **Key mask** (`SEVERIAN_MASK_SECRETS`): high-certainty keys are masked on every read surface and counted, never
+  logged. Side effect when on: an agent can no longer read a key back from memory or a task note.
+- **Reminders come only from the person's own message.** One shared rule, applied at save, by
+  `annotate-memories --triggers` and again at read time. With no host declaration the old text rule is a separate
+  opt-in (`SEVERIAN_REMINDERS_FROM_TEXT`), a narrowing rather than a guarantee and not safe for shared channels.
+  `SEVERIAN_REMINDER_AUTHORS` limits reminders to listed author ids. `SEVERIAN_ANTICIPATION` stays off (decision
+  above stands).
+- **Declared person text**: the host passes what the person typed (`person_text`) and who (`turn_author`) on
+  `sync_turn`; contract in `docs/host-contract-person-text.md`. Open: the Hermes side that feeds it is in review, so
+  nothing declares it yet.
+- **Stale task notes** (`SEVERIAN_TASK_NOTE_STALE_DAYS`): current notes not set again for N days leave list pages;
+  `include_stale` shows them; nothing is deleted.
+- **Recall ledger in `severian doctor`** (`--days N`): recalls, items handed over, items used, empty recalls.
+  SQLite stores only. Deadline stops are not recorded.
+- **Search filters** `kind`, `since`, `until` on the Hermes tool, MCP, HTTP API and CLI; `view` and `as_of` now
+  also on MCP and HTTP.
+- **`Memory.confidence` documented**: a curation input, not a truth score. No behaviour change.
+- **`build_bundle()` honours `SEVERIAN_EMBEDDING` on both backends** (issue #2, community fix #3).
+
+Not done: push, release, and switching any of these on for a running fleet. The W-row statuses above were last
+revised on 12/12/26 and have not been re-checked against this list.
