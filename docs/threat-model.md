@@ -126,11 +126,22 @@ narrowing, not a guarantee: the gateway joins the person's words, the quoted mes
 text into one string, and every shape three reviews found that fooled the rule is refused and tested, but no claim
 is made that none is left. Keep it off where anyone but the owner can put text in front of the agent.
 
-A correction never carries `person_text` forward; a row relabelled away from `person` loses it; purge scrubs it with
-the content; the snapshot importer refuses a `person_text` that is not sound for its turn, and `severian audit`
-reports such a row (`invalid_person_text`). What the rule cannot know with a declared text is whether the person
-typed a quotation of someone else: it reminds as the person's own message, because the host says the person typed
-it.
+A correction never carries `person_text` (or its author id) forward; a row relabelled away from `person` loses both;
+purge scrubs both with the content; the snapshot importer refuses a `person_text` or `person_author_id` that is not
+sound for its turn, and `severian audit` reports such a row (`invalid_person_text` / `invalid_person_author`). What
+the rule cannot know with a declared text is whether the person typed a quotation of someone else: it reminds as the
+person's own message, because the host says the person typed it.
+
+Who wrote the user side is the host's `turn_author` (`{"id", "name", "is_bot"}`). A bot author drops `person_text`
+and the turn never reminds; a human author's id is kept beside a kept `person_text` (`person_author_id`, host
+boundary only, never from `source`, scrubbed on purge). `SEVERIAN_REMINDER_AUTHORS` (comma-separated, unset by
+default) limits reminders — the opted-in text rule included — to turns whose stored author id is listed; a turn with
+no stored author id never reminds while it is set. The declared text is normalised like the saved turn (NFKC, LF
+line endings, trimmed) before the containment check and stored in that form. A dropped declaration is logged once by
+the provider (reason and session, never any text) and counted, not while the master switch is off. A speech-to-text
+transcript passed as `person_text` is treated like typed text. **Trust:** Severian cannot tell a correct declaration
+from a host that wrongly declares the quoted message as the person's (it then reminds with the quote); the host
+alone is responsible for never putting another party's words in `person_text`.
 
 ## Phase 2 isolation gate
 

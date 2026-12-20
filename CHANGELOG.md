@@ -8,7 +8,8 @@ variables; see the Configuration table in the [README](README.md).
 ### Security
 - **A reminder is made only from the person's own message, declared by the host** (`SEVERIAN_ANTICIPATION` stays the
   master switch, off by default; `SEVERIAN_REMINDERS_FROM_TEXT=1` restores the text rule). `Observation.person_text`
-  holds what the person typed for the turn, exactly as the host gave it, declared at the write boundary the way
+  holds what the person typed for the turn, as the host declared it and normalised like the saved turn (NFKC, LF
+  line endings, trimmed), declared at the write boundary the way
   `origin` is (`SeverianMemoryProvider.sync_turn(..., person_text=...)` is the one host surface; the Hermes ingest
   tool, MCP, the HTTP API and the SDK refuse the field as an invalid argument, and `source` never sets it). With the
   master switch on, it is kept only on a turn labelled `person` and only when it is sound for the saved turn (a
@@ -23,6 +24,17 @@ variables; see the Configuration table in the [README](README.md).
   for its turn; `annotate-memories --triggers` follows the same rule. With `SEVERIAN_ANTICIPATION` unset, save,
   recall and every tool are unchanged, with the field passed or not. The host contract is in
   `docs/host-contract-person-text.md`.
+- **The host declares who wrote the person's side; reminders can be limited to the owner** (Handoff 2 addenda).
+  `SeverianMemoryProvider.sync_turn(..., turn_author=...)` takes the host's `{"id", "name", "is_bot"}` for the user
+  side: a bot author drops `person_text` (the turn does not remind) and stores no author id; a human author's id is
+  kept beside a kept `person_text` as `Observation.person_author_id` (host boundary only, never from `source`,
+  scrubbed on purge, dropped by a correction or a relabel, legacy rows read `""`, refused in a snapshot or flagged
+  by `severian audit` where it is not sound). `SEVERIAN_REMINDER_AUTHORS` (comma-separated, unset by default)
+  limits reminders — the opted-in text rule included — to turns whose stored author id is listed; a turn with no
+  stored author id never reminds while it is set. A declaration the boundary drops is logged once (reason and
+  session, never any text) and counted on the provider (`person_text_drops`), not while the master switch is off.
+  A speech-to-text transcript passed as `person_text` is treated like typed text; a host-redacted declaration is
+  kept when both sides carry the same placeholder.
 - **Far less can become a reminder; this is a narrowing, not a guarantee** (`SEVERIAN_ANTICIPATION`, off by
   default). A reminder is handed to the agent as "instructions you were given earlier", yet any saved text that read
   like an instruction for later ("next time you use git, ...") could become one: an assistant's reply, a tool's
