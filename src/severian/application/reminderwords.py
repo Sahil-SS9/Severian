@@ -19,10 +19,13 @@ A memory may remind only when all of these hold; anything else is saved and sear
 * its turn is labelled a person's, and is not a correction of a turn (the agent's correction tool writes those, in
   the agent's words, and the corrected turn keeps the label of the turn it replaces);
 * with a declared ``person_text`` present: the words are that text (normalised as the saved turn is: NFKC, LF line
-  endings, trimmed; any number of lines; a reply is fine, because the quoted message is not in it), the turn is not
-  a program's, a bare assistant message or one of Hermes's own notices, and the memory is the saved turn or that
-  text, character for character, as it is or with the date stamp the write path itself gives it. The reminder shows
-  that text and nothing else, and ``due`` matches on the trigger rebuilt from it;
+  endings, trimmed; any number of lines; a reply is fine, because the quoted message is not in it). For a declared
+  text the rule itself checks only that the turn is labelled a person's and is not a correction: the provider's
+  own labelling keeps programs, bare assistant messages and Hermes's own notices out (a cron notice declared
+  through the provider's ``sync_turn`` stores nothing), and the boundary kept the text only when contained in the
+  saved turn. The memory must be the saved turn or that text, character for character, as it is or with the date
+  stamp the write path itself gives it. The reminder shows that text and nothing else, and ``due`` matches on the
+  trigger rebuilt from it;
 * without it (only when ``SEVERIAN_REMINDERS_FROM_TEXT=1`` is set): the turn is not a program's, a bare assistant
   message, or one of Hermes's own notices; only the user's half of it is read, never the assistant's reply; and no
   second ``"assistant:"`` line is typed inside it; the person's message is one plain line: it opens with a letter or
