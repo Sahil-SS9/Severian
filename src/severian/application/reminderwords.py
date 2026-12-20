@@ -62,13 +62,23 @@ def _user_seat(observation: Observation) -> tuple[str | None, bool]:
     return body.strip() or None, is_turn
 
 
+# A line that says whose words it carries: a double quotation mark of any kind, a word of attribution, or a short
+# "name:" in front (no comma before the colon). "Bob wrote: ...", "Forwarded from Bob: ...", "As Bob says, ...".
+_SOMEONE_ELSE = re.compile(
+    r"[\"\u201c\u201d\u201e\u201f\u00ab\u00bb\u2033\u301d\u301e\uff02]"
+    r"|\b(?:wrote|writes|said|says|quot(?:e|es|ed|ing)|forwarded|fwd|according to)\b"
+    r"|\A[^,:]{1,60}:(?:\s|\Z)",
+    re.IGNORECASE,
+)
+
+
 def _plain_line(seat: str) -> bool:
     """``seat`` opens with a letter or a digit and holds no invisible, control or formatting character.
 
     A header opens with "[", a quotation with ">" or a quotation mark, and a zero-width space, a byte-order mark or a
     direction override in front of either would hide it from a test for those characters alone.
     """
-    if not seat[:1].isalnum():
+    if not seat[:1].isalnum() or _SOMEONE_ELSE.search(seat):
         return False
     # One line only: a line break or a tab fails here with the other non-printing characters. Whatever the gateway
     # puts in the person's seat (a quoted message, channel messages, a forwarded one) comes with a line break.

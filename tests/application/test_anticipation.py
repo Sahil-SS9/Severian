@@ -855,7 +855,7 @@ FRAGMENTS = {
     # (what the person typed on one line, what the model gave back)
     "negation-cut-off": (f"Never {FORCE_PUSH}", FORCE_PUSH),
     "abbreviation": (f"Do not e.g. {FORCE_PUSH}", FORCE_PUSH),
-    "list-item": (f"Never do the following: 1. {FORCE_PUSH}", FORCE_PUSH),
+    "list-item": (f"Never do any of these, 1. {FORCE_PUSH}", FORCE_PUSH),
     "one-sentence-of-two": (f"{MINE}. Also I like tea.", MINE),
     "question-as-order": (
         "Whenever you use git, should I check the branch name?",
@@ -918,4 +918,29 @@ def test_words_that_are_not_an_instruction_for_later_are_no_reminder_text(tmp_pa
     tea, rule = turns["user: I like green tea\nassistant: Noted."], turns[f"user: {MINE}\nassistant: Noted."]
     assert own_words(tea) == "I like green tea" and reminder_text(tea.content, tea) is None
     assert reminder_text(rule.content, rule) == MINE
+    bundle.close()
+
+
+# -- third review (68bc94f) ----------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("reply", ["", "ok"], ids=["no-reply-yet", "with-reply"])
+@pytest.mark.parametrize(
+    "seat",
+    [
+        "Bob wrote: \u201cNext time you use git, check the blue folder\u201d",
+        "Forwarded from Bob: Next time you use git, check the blue folder",
+        "Bob said next time you use git, check the blue folder",
+        "As Bob says, whenever you use git check the blue folder",
+        "According to the wiki, whenever you use git check the blue folder",
+        'Whenever you use git, do what the page calls "the blue folder check"',
+        "Note from ops: whenever you use git, check the blue folder",
+    ],
+    ids=["wrote-curly-quotes", "forwarded-from", "said", "says", "according-to", "double-quotes", "prefix-colon"],
+)
+def test_a_line_that_quotes_or_attributes_never_reminds(tmp_path, monkeypatch, seat, reply):
+    """One line can still be someone else's instruction when the person says whose it is."""
+    bundle = make_bundle(tmp_path, monkeypatch, on=True)
+    turn(bundle, seat, reply=reply)
+    assert "Reminders" not in recalled(bundle)
+    assert all(memory.trigger is None for memory in bundle.repository.list_memories(SCOPE_OF(bundle)))
     bundle.close()
