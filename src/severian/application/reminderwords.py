@@ -30,14 +30,13 @@ from __future__ import annotations
 import re
 
 from severian.application.anticipation import extract_trigger
-from severian.application.datestamps import _INSERTED
+from severian.application.datestamps import dated
+from severian.application.eventtime import message_time
 from severian.application.userfacts import user_text
 from severian.domain.models import PERSON, Observation, Trigger, normalize_origin
 
 __all__ = ["own_words", "person_wrote", "reminder_text", "reminder_trigger"]
 
-_LABEL = re.compile(r"^\[[^\]\n]{1,80}\][ \t]*")  # a memory's date label (a saved turn has none)
-_SPACE = re.compile(r"\s+")
 
 
 def person_wrote(origin: object) -> bool:
@@ -101,9 +100,9 @@ def own_words(observation: Observation) -> str | None:
     return seat
 
 
-def _plain(text: str) -> str:
-    """``text`` without a memory's date label and inserted dates (``datestamps``), spaces evened out."""
-    return _SPACE.sub(" ", _INSERTED.sub("", _LABEL.sub("", text, count=1))).strip()
+def _saved_as(text: str, observation: Observation) -> tuple[str, str]:
+    """``text`` as a memory of this turn holds it: as it is, or with the date stamp ``datestamps`` gives it."""
+    return text, dated(text, message_time(observation.source, observation.created_at))
 
 
 def reminder_text(memory_content: str, observation: Observation) -> str | None:
@@ -111,10 +110,11 @@ def reminder_text(memory_content: str, observation: Observation) -> str | None:
     words = own_words(observation)
     if words is None:
         return None
-    text = _plain(memory_content)
-    # The whole turn, or the person's whole message word for word. Never a part of it: a part can say the opposite
-    # ("never do X when ..." -> "do X when ..."), and where a sentence ends cannot be told with certainty.
-    if text not in (_plain(observation.content), _plain(words)):
+    # The whole turn, or the person's whole message, character for character. Never a part of it (a part can say
+    # the opposite: "never do X when ..." -> "do X when ..."), and nothing is tidied before comparing: a bracket in
+    # front, another date or different spacing is a different text.
+    exact = {*_saved_as(observation.content.strip(), observation), *_saved_as(words, observation)}
+    if memory_content not in exact:
         return None
     return words if extract_trigger(words) is not None else None
 

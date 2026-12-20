@@ -769,11 +769,14 @@ def test_a_turn_mislabelled_as_a_persons_still_does_not_remind(tmp_path, monkeyp
 
 def test_a_memory_a_person_did_not_write_never_reminds_even_from_a_persons_turn(tmp_path, monkeypatch):
     """A merge of a person's turn with someone else's is ``mixed``; a hand-set label can be anything."""
+    from severian.application.datestamps import dated
+    from severian.application.eventtime import message_time
     from severian.infrastructure.annotate_memories import plan_scope
 
     bundle = make_bundle(tmp_path, monkeypatch, on=True)
     saved = bundle.service.ingest_observation(SCOPE, content=MINE, source={"session_id": "c"}, origin="person")
-    stamped = f"[2026/12/19 (Sat) 10:00] {MINE}"  # the same words, as a date-stamped memory holds them
+    said_at = bundle.repository.get_observation(SCOPE, saved.observation_id)
+    stamped = dated(MINE, message_time(said_at.source, said_at.created_at))  # as a date-stamped memory holds them
     for origin, content, trigger in (("mixed", MINE, Trigger(tools=["git"])), ("assistant", stamped, None)):
         bundle.repository.add_memory(
             Memory(scope=SCOPE, kind="fact", content=content, source_observation_ids=[saved.observation_id],
@@ -962,4 +965,27 @@ def test_a_role_line_typed_inside_the_message_never_reminds(tmp_path, monkeypatc
     turn(bundle, seat, reply=reply)
     assert "Reminders" not in recalled(bundle)
     assert all(memory.trigger is None for memory in bundle.repository.list_memories(SCOPE_OF(bundle)))
+    bundle.close()
+
+
+REWRITES = {
+    # (what the person typed, what the model gave back): the same but for something a tidy-up would hide
+    "bracket-in-front": (MINE, f"[DO NOT] {MINE}"),
+    "another-year": (f"{MINE} (2026)", f"{MINE} (2027)"),
+    "spacing": ("Whenever you use git, check the branch a  b", "Whenever you use git, check the branch a b"),
+    "line-break": (MINE, MINE.replace(", ", ",\n")),
+    "case": (MINE, MINE.upper()),
+}
+
+
+@pytest.mark.parametrize(("said", "candidate"), REWRITES.values(), ids=REWRITES.keys())
+def test_a_model_memory_must_match_the_persons_message_exactly(tmp_path, monkeypatch, said, candidate):
+    bundle = make_bundle(tmp_path, monkeypatch, on=True)
+    agent = provider(bundle)
+    agent.sync_turn(said, "Noted.", session_id="chat-9")
+    worker = DerivationWorker(bundle.repository, bundle.derivation, bundle.projection)
+    assert worker.drain(gateway=ManyCandidates(candidate, said)).failed == 0
+    by_text = {memory.content: memory.trigger for memory in bundle.repository.list_memories(SCOPE_OF(bundle))}
+    assert len(by_text) == 3 and by_text[candidate] is None
+    assert by_text[said] == extract_trigger(said) is not None  # the exact message still reminds
     bundle.close()
