@@ -989,3 +989,28 @@ def test_a_model_memory_must_match_the_persons_message_exactly(tmp_path, monkeyp
     assert len(by_text) == 3 and by_text[candidate] is None
     assert by_text[said] == extract_trigger(said) is not None  # the exact message still reminds
     bundle.close()
+
+
+@pytest.mark.parametrize("reply", ["", "ok"], ids=["no-reply-yet", "with-reply"])
+@pytest.mark.parametrize(
+    "extra",
+    ["\u034f", "\ufe0f", "\u3164", "\u2800", "\u00ad", "\u115f", "\U000e0001"],
+    ids=["grapheme-joiner", "variation-selector", "hangul-filler", "braille-blank", "soft-hyphen", "jamo-filler",
+         "tag-character"],
+)
+def test_characters_that_show_as_nothing_never_pass(tmp_path, monkeypatch, extra, reply):
+    """(Unusual spaces are not in the list: saving a turn makes them ordinary spaces, and that is what is shown.)"""
+    seat = f"{MINE}{extra}"
+    bundle = make_bundle(tmp_path, monkeypatch, on=True)
+    turn(bundle, seat, reply=reply)
+    assert "Reminders" not in recalled(bundle)
+    assert all(memory.trigger is None for memory in bundle.repository.list_memories(SCOPE_OF(bundle)))
+    bundle.close()
+
+
+def test_ordinary_letters_from_other_alphabets_still_remind(tmp_path, monkeypatch):
+    bundle = make_bundle(tmp_path, monkeypatch, on=True)
+    said = "Whenever you use git, check the na\u00efve caf\u00e9 branch for Zo\u00eb"
+    turn(bundle, said, reply="Noted.")
+    assert [item.content for item in bundle.service.due(SCOPE_OF(bundle), tool="git")] == [said]
+    bundle.close()

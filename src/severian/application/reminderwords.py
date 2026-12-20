@@ -60,7 +60,7 @@ def _user_seat(observation: Observation) -> tuple[str | None, bool]:
             return None, True  # a role line typed inside the message: where the person's words end is a guess
         cut = body.find("\nassistant:")  # the reply starts a line; "assistant:" inside the person's line is theirs
         body = body if cut < 0 else body[:cut]
-    return body.strip() or None, is_turn
+    return body.strip(" ") or None, is_turn
 
 
 # A line that says whose words it carries: a double quotation mark of any kind, a word of attribution, or a short
@@ -73,6 +73,18 @@ _SOMEONE_ELSE = re.compile(
 )
 
 
+# Characters Python calls printable that show as nothing: Unicode's default-ignorable code points (joiners, variation
+# selectors, fillers, tag characters) and the blank Braille pattern. Letters of any alphabet are not in here.
+_SHOWS_NOTHING = re.compile(
+    "[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164"
+    "\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]"
+)
+
+
+def _shows(char: str) -> bool:
+    return char.isprintable() and not char.isspace() and not _SHOWS_NOTHING.match(char)
+
+
 def _plain_line(seat: str) -> bool:
     """``seat`` opens with a letter or a digit and holds no invisible, control or formatting character.
 
@@ -83,7 +95,7 @@ def _plain_line(seat: str) -> bool:
         return False
     # One line only: a line break or a tab fails here with the other non-printing characters. Whatever the gateway
     # puts in the person's seat (a quoted message, channel messages, a forwarded one) comes with a line break.
-    return all(char == " " or (char.isprintable() and not char.isspace()) for char in seat)
+    return all(char == " " or _shows(char) for char in seat)
 
 
 def own_words(observation: Observation) -> str | None:
