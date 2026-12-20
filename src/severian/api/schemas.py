@@ -80,6 +80,11 @@ class SearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=10_000)
     limit: int = Field(default=20, ge=1, le=200)
     derive: bool = False
+    view: str = "now"
+    as_of: str | None = None
+    kind: str | None = None
+    since: str | None = None
+    until: str | None = None
 
 
 class SearchHit(BaseModel):
@@ -92,6 +97,9 @@ class SearchHit(BaseModel):
     vector_score: float
     fused_score: float
     scope: ScopeModel
+    # Present only with a view other than ``now`` (so the default response is unchanged byte for byte).
+    truth_state: str | None = None
+    previous: list[str] | None = None
 
 
 class MemoryResponse(BaseModel):

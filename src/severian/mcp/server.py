@@ -31,8 +31,10 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from severian.application.derivation import DerivationGateway
+from severian.application.eventtime import parse_time
 from severian.application.note_listing import InvalidCursorError
-from severian.application.service import MemoryService
+from severian.application.searchfilters import parse_bound, parse_kind
+from severian.application.service import SEARCH_VIEWS, MemoryService
 from severian.application.workerlane import mark_finding
 from severian.domain.errors import ConflictError, NotFoundError
 from severian.domain.models import ASSISTANT, Scope
@@ -159,6 +161,11 @@ class SearchArgs(BaseModel):
     query: str = Field(min_length=1, max_length=10_000)
     limit: int = Field(default=20, ge=1, le=200)
     derive: bool = False
+    view: str = "now"
+    as_of: str | None = None
+    kind: str | None = None
+    since: str | None = None
+    until: str | None = None
 
     @field_validator("query")
     @classmethod
@@ -407,8 +414,10 @@ _TOOLS: tuple[ToolDefinition, ...] = (
         name="severian_search",
         description=(
             "Search derived memories within a scope using hybrid lexical + "
-            "vector retrieval. Optionally runs derivation before searching. "
-            "All scope dimensions are mandatory."
+            "vector retrieval. Optionally runs derivation before searching. view: now|history|changes; "
+            "as_of (YYYY-MM-DD or ISO time); filters kind, since/until (YYYY-MM-DD or ISO time, "
+            "inclusive) compare when the turn was said (source message time, else saved), not event "
+            "time. All scope dimensions are mandatory."
         ),
         input_schema=SearchArgs.model_json_schema(),
     ),
@@ -882,27 +891,62 @@ class SeverianMCPServer:
                 _text_content(_safe_json({"error": "derive requested but no gateway configured"}), is_error=True),
                 request_id,
             )
+        if args.view not in SEARCH_VIEWS:
+            return _result(_text_content(_safe_json({"error": "invalid view"}), is_error=True), request_id)
+        as_of_value: Any = None
+        if args.as_of is not None:
+            parsed = parse_time(args.as_of)
+            if parsed is None:
+                return _result(_text_content(_safe_json({"error": "invalid as_of"}), is_error=True), request_id)
+            # A bare date means the end of that day; an explicit time is used as given (the Hermes tool's rule).
+            as_of_value = parsed.date() if len(args.as_of.strip()) <= 10 else parsed
+        kind: str | None = None
+        if args.kind is not None:
+            try:
+                kind = parse_kind(args.kind)
+            except ValueError:
+                return _result(_text_content(_safe_json({"error": "invalid kind"}), is_error=True), request_id)
+        since: Any = None
+        if args.since is not None:
+            try:
+                since = parse_bound(args.since, end_of_day=False, name="since")
+            except ValueError:
+                return _result(_text_content(_safe_json({"error": "invalid since"}), is_error=True), request_id)
+        until: Any = None
+        if args.until is not None:
+            try:
+                until = parse_bound(args.until, end_of_day=True, name="until")
+            except ValueError:
+                return _result(_text_content(_safe_json({"error": "invalid until"}), is_error=True), request_id)
         hits = self._service.search(
             scope,
             query=args.query,
             limit=args.limit,
             derive=args.derive,
             gateway=self._gateway,
+            view=args.view,
+            as_of=as_of_value,
+            kind=kind,
+            since=since,
+            until=until,
         )
-        payload = {
-            "hits": [
-                {
-                    "memory_id": hit.memory_id,
-                    "content": hit.content,
-                    "source_observation_ids": list(hit.source_observation_ids),
-                    "lexical_score": hit.lexical_score,
-                    "vector_score": hit.vector_score,
-                    "fused_score": hit.fused_score,
-                    "scope": hit.scope.model_dump(),
-                }
-                for hit in hits
-            ]
-        }
+        entries: list[dict[str, Any]] = []
+        for hit in hits:
+            entry: dict[str, Any] = {
+                "memory_id": hit.memory_id,
+                "content": hit.content,
+                "source_observation_ids": list(hit.source_observation_ids),
+                "lexical_score": hit.lexical_score,
+                "vector_score": hit.vector_score,
+                "fused_score": hit.fused_score,
+                "scope": hit.scope.model_dump(),
+            }
+            if args.view != "now":
+                entry["truth_state"] = hit.truth_state
+                if hit.previous:
+                    entry["previous"] = list(hit.previous)
+            entries.append(entry)
+        payload = {"hits": entries}
         return _result(_text_content(_safe_json(payload)), request_id)
 
     def _call_get_observation(self, arguments: dict[str, Any], request_id: Any) -> dict[str, Any]:

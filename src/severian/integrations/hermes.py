@@ -47,6 +47,7 @@ from severian.application.note_listing import InvalidCursorError
 from severian.application.recallledger import delivered_items, query_hash, recall_ledger_enabled, used_items
 from severian.application.reminderwords import person_text_drop_reason
 from severian.application.retrieval import RecallClock, query_vectors_cached, recall_clock
+from severian.application.searchfilters import MEMORY_KINDS, parse_bound, parse_kind
 from severian.application.service import SEARCH_VIEWS, MemoryService
 from severian.application.userfacts import turn_origin
 from severian.application.workerlane import (
@@ -900,7 +901,9 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
                     "Search the Severian memory store within the active scope. view: now (default, "
                     "current facts), history (current facts plus replaced ones, marked previously) or "
                     "changes (only the facts that replaced an older one). as_of (YYYY-MM-DD or ISO time) "
-                    "answers as the store stood then."
+                    "answers as the store stood then. Filters: kind (stored kind); since/until "
+                    "(YYYY-MM-DD or ISO time, inclusive) compare when the turn was said (source "
+                    "message time, else saved), not event time."
                 ),
                 "parameters": schema(
                     {
@@ -908,6 +911,9 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
                         "limit": {"type": "integer", "default": 10, "minimum": 1, "maximum": 200},
                         "view": {"type": "string", "enum": ["now", "history", "changes"], "default": "now"},
                         "as_of": {"type": "string", "minLength": 8},
+                        "kind": {"type": "string", "enum": list(MEMORY_KINDS)},
+                        "since": {"type": "string", "minLength": 8},
+                        "until": {"type": "string", "minLength": 8},
                     },
                     ["query"],
                 ),
@@ -1055,7 +1061,7 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
             return _encode_tool_result({"error": "memory writes are disabled in this context"})
 
         if tool_name == "severian_search":
-            if set(arguments) - {*_SCOPE_DIMS, "query", "limit", "view", "as_of"}:
+            if set(arguments) - {*_SCOPE_DIMS, "query", "limit", "view", "as_of", "kind", "since", "until"}:
                 return _encode_tool_result({"error": "invalid arguments"})
             query = arguments.get("query")
             if not isinstance(query, str) or not query.strip():
@@ -1067,6 +1073,20 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
             view = arguments.get("view", "now")
             if view not in SEARCH_VIEWS:
                 return _encode_tool_result({"error": "invalid view"})
+            kind_value = arguments.get("kind")
+            kind: str | None = None
+            if kind_value is not None:
+                try:
+                    kind = parse_kind(kind_value)
+                except ValueError:
+                    return _encode_tool_result({"error": "invalid kind"})
+            bounds: dict[str, Any] = {}
+            for name, end_of_day in (("since", False), ("until", True)):
+                if arguments.get(name) is not None:
+                    try:
+                        bounds[name] = parse_bound(arguments[name], end_of_day=end_of_day, name=name)
+                    except ValueError:
+                        return _encode_tool_result({"error": f"invalid {name}"})
             extra: dict[str, Any] = {}
             if "as_of" in arguments:
                 as_of = parse_time(arguments["as_of"])
@@ -1081,6 +1101,9 @@ class SeverianMemoryProvider(_HermesMemoryProvider):  # type: ignore[misc]
                 derive=False,
                 gateway=self._gateway,
                 view=view,
+                kind=kind,
+                since=bounds.get("since"),
+                until=bounds.get("until"),
                 **extra,
             )
             entries = []

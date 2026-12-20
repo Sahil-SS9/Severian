@@ -28,7 +28,9 @@ from severian.api.schemas import (
     SearchResponse,
 )
 from severian.application.derivation import DerivationGateway
-from severian.application.service import MemoryService
+from severian.application.eventtime import parse_time
+from severian.application.searchfilters import parse_bound, parse_kind
+from severian.application.service import SEARCH_VIEWS, MemoryService
 from severian.auth.principal_resolver import PrincipalResolver
 from severian.domain.errors import ForbiddenError, NotFoundError
 from severian.domain.models import Scope
@@ -91,7 +93,12 @@ def _view_to_observation_response(observation: Any) -> ObservationResponse:
     )
 
 
-def _hit_to_response(hit: Any) -> SearchHit:
+def _hit_to_response(hit: Any, *, view: str = "now") -> SearchHit:
+    extra: dict[str, Any] = {}
+    if view != "now":
+        extra["truth_state"] = hit.truth_state
+        if hit.previous:
+            extra["previous"] = list(hit.previous)
     return SearchHit(
         memory_id=hit.memory_id,
         content=hit.content,
@@ -106,6 +113,7 @@ def _hit_to_response(hit: Any) -> SearchHit:
             agent_id=hit.scope.agent_id,
             session_id=hit.scope.session_id,
         ),
+        **extra,
     )
 
 
@@ -354,7 +362,7 @@ def create_app(
             created_at=str(memory.created_at),
         )
 
-    @app.post(SEARCH_PATH, response_model=SearchResponse)
+    @app.post(SEARCH_PATH, response_model=SearchResponse, response_model_exclude_none=True)
     def search(
         payload: SearchRequest,
         gw: DerivationGateway = Depends(get_gateway),
@@ -373,20 +381,53 @@ def create_app(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=str(exc),
             ) from exc
+        view = payload.view
         try:
+            if view not in SEARCH_VIEWS:
+                raise ValueError("invalid view")
+            as_of_value: Any = None
+            if payload.as_of is not None:
+                parsed = parse_time(payload.as_of)
+                if parsed is None:
+                    raise ValueError("invalid as_of")
+                # A bare date means the end of that day; an explicit time is used as given (the Hermes tool's rule).
+                as_of_value = parsed.date() if len(payload.as_of.strip()) <= 10 else parsed
+            kind: str | None = None
+            if payload.kind is not None:
+                try:
+                    kind = parse_kind(payload.kind)
+                except ValueError:
+                    raise ValueError("invalid kind") from None
+            since = None
+            if payload.since is not None:
+                try:
+                    since = parse_bound(payload.since, end_of_day=False, name="since")
+                except ValueError:
+                    raise ValueError("invalid since") from None
+            until = None
+            if payload.until is not None:
+                try:
+                    until = parse_bound(payload.until, end_of_day=True, name="until")
+                except ValueError:
+                    raise ValueError("invalid until") from None
             hits = svc.search(
                 scope,
                 query=payload.query,
                 limit=payload.limit,
                 derive=payload.derive,
                 gateway=gw,
+                view=view,
+                as_of=as_of_value,
+                kind=kind,
+                since=since,
+                until=until,
             )
         except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=str(exc),
             ) from exc
-        return SearchResponse(hits=[_hit_to_response(hit) for hit in hits])
+        return SearchResponse(hits=[_hit_to_response(hit, view=view) for hit in hits])
 
     @app.exception_handler(Exception)
     async def safe_exception_handler(

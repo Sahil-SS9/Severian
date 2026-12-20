@@ -64,6 +64,7 @@ from severian.application.retrieval import (
     recall_stage,
     stop_recall_on_deadline,
 )
+from severian.application.searchfilters import parse_bound, parse_kind
 from severian.application.secretmask import mask_secrets, secret_masking_enabled
 from severian.application.statements import assess_truth, drop_replaced
 from severian.application.truthresolution import truth_resolution_enabled
@@ -720,11 +721,23 @@ class MemoryService:
         derive_max_observations: int = 50,
         view: str = "now",
         as_of: datetime | date | None = None,
+        kind: str | None = None,
+        since: datetime | date | str | None = None,
+        until: datetime | date | str | None = None,
     ) -> list[SearchHitView]:
         """Search. ``as_of`` (a date or datetime) answers as the store stood then: only memories whose
-        source message was written by that moment, so a later correction does not yet exist."""
+        source message was written by that moment, so a later correction does not yet exist.
+
+        ``kind`` keeps one stored memory kind. ``since``/``until`` (inclusive) compare with when the memory's turn
+        was said: ``message_time`` of its source observation, falling back to ``created_at`` (not event time).
+        """
         if view not in SEARCH_VIEWS:
             raise ValueError(f"view must be one of {', '.join(SEARCH_VIEWS)}")
+        resolved_kind = parse_kind(kind) if kind is not None else None
+        since_moment = parse_bound(since, end_of_day=False, name="since") if since is not None else None
+        until_moment = parse_bound(until, end_of_day=True, name="until") if until is not None else None
+        if since_moment is not None and until_moment is not None and since_moment > until_moment:
+            raise ValueError("since must not be after until")
         if derive and gateway is None:
             raise ValueError("derive=True requires a derivation gateway")
         if derive:
@@ -793,6 +806,9 @@ class MemoryService:
                 min_coverage=min_coverage,
                 salience_weight=salience_weight,
                 salience_halflife_h=salience_halflife_h,
+                kind=resolved_kind,
+                since=since_moment,
+                until=until_moment,
             )
         except Exception as error:
             if not stop_recall_on_deadline(error, "vectors"):

@@ -37,6 +37,7 @@ from severian.application.dreamreplay import ReplayCheckService
 from severian.application.dreamwriter import DreamWriter
 from severian.application.eventtime import parse_time
 from severian.application.markers import MARKER_KINDS
+from severian.application.searchfilters import MEMORY_KINDS, parse_bound, parse_kind
 from severian.application.service import SEARCH_VIEWS
 from severian.composition import ServiceBundle, build_bundle
 from severian.domain.errors import NotFoundError
@@ -305,13 +306,44 @@ def search(
     derive: bool = typer.Option(False, "--derive", help="Run derivation before searching."),
     view: str = typer.Option("now", "--view", help="now (current facts), history (with replaced ones) or changes."),
     as_of: str = typer.Option("", "--as-of", help="Answer as the store stood on this date (YYYY-MM-DD) or time."),
+    kind: str = typer.Option(
+        "", "--kind", help="Only memories of this kind (fact, user_fact, episode, message_unit, ...)."
+    ),
+    since: str = typer.Option(
+        "", "--since", help="Only memories whose turn was said on or after this date (YYYY-MM-DD) or time."
+    ),
+    until: str = typer.Option(
+        "", "--until", help="Only memories whose turn was said on or before this date (YYYY-MM-DD) or time."
+    ),
 ) -> None:
-    """Search the scope and emit JSON hits."""
+    """Search the scope and emit JSON hits.
+
+    ``--since``/``--until`` are inclusive and compare when the memory's turn was said (its source message time,
+    falling back to when it was saved), not event time. ``--kind`` takes a stored memory kind.
+    """
     if view not in SEARCH_VIEWS:
         raise typer.BadParameter(f"must be one of {', '.join(SEARCH_VIEWS)}", param_hint="--view")
     as_of_moment = parse_time(as_of) if as_of else None
     if as_of and as_of_moment is None:
         raise typer.BadParameter("must be a date (YYYY-MM-DD) or an ISO time", param_hint="--as-of")
+    kind_filter: str | None = None
+    if kind.strip():
+        try:
+            kind_filter = parse_kind(kind.strip())
+        except ValueError as exc:
+            raise typer.BadParameter(f"must be one of {', '.join(MEMORY_KINDS)}", param_hint="--kind") from exc
+    since_moment: datetime | None = None
+    if since.strip():
+        try:
+            since_moment = parse_bound(since, end_of_day=False, name="since")
+        except ValueError as exc:
+            raise typer.BadParameter("must be a date (YYYY-MM-DD) or an ISO time", param_hint="--since") from exc
+    until_moment: datetime | None = None
+    if until.strip():
+        try:
+            until_moment = parse_bound(until, end_of_day=True, name="until")
+        except ValueError as exc:
+            raise typer.BadParameter("must be a date (YYYY-MM-DD) or an ISO time", param_hint="--until") from exc
     bundle = build_default_service(database=database, fts=fts, vectors=vectors)
     try:
         try:
@@ -329,6 +361,9 @@ def search(
                 gateway=bundle.gateway,
                 view=view,
                 as_of=(as_of_moment.date() if len(as_of) <= 10 else as_of_moment) if as_of_moment else None,
+                kind=kind_filter,
+                since=since_moment,
+                until=until_moment,
             )
         except NotFoundError:
             _emit({"hits": []})

@@ -363,9 +363,30 @@ class RetrievalService:
         now: datetime | None = None,
         as_of: datetime | None = None,
         window: TimeWindow | None = None,
+        kind: str | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
     ) -> list[RetrievalResult]:
-        """Hybrid search. ``as_of`` keeps only memories known by then; ``window`` boosts memories from that period."""
+        """Hybrid search. ``as_of`` keeps only memories known by then; ``window`` boosts memories from that period.
+
+        ``kind`` keeps one memory kind; ``since``/``until`` (inclusive) keep memories whose turn was said (its
+        source observation's ``message_time``, falling back to ``created_at``) inside the bounds. All three narrow
+        before the top-k cut and leave today's path untouched when unset.
+        """
         stripped = query.strip()
+        narrowed = kind is not None or since is not None or until is not None
+        said_cache: dict[str, datetime] = {}
+
+        def keep(memory: Memory) -> bool:
+            if kind is not None and memory.kind != kind:
+                return False
+            if since is None and until is None:
+                return True
+            said = self._said_at(scope, memory, said_cache)
+            if since is not None and said < since:
+                return False
+            return not (until is not None and said > until)
+
         # Recall-all path: the admin graph (and CLI `list`-style flows)
         # need "everything in this scope", not a ranked query. Empty and
         # `*` queries mean "list all memories" — returning every memory
@@ -377,6 +398,8 @@ class RetrievalService:
                 for memory in self.repository.list_memories(scope)
                 if not is_marker(memory) and not _unit_hidden(memory) and not program_hidden(memory)
             ]
+            if narrowed:
+                memories = [memory for memory in memories if keep(memory)]
             return [
                 RetrievalResult(
                     memory=memory,
@@ -489,6 +512,8 @@ class RetrievalService:
         # (the stable key across runs), then by memory UUID as the final
         # total-order safety net. Content is unique for distinct facts.
         ranked.sort(key=lambda item: (-item.fused_score, item.memory.content, item.memory.id))
+        if narrowed:
+            ranked = [item for item in ranked if keep(item.memory)]
         if as_of is not None:
             ranked = [item for item in ranked if self._known_by(scope, item.memory, as_of)]
         if window is not None and tuning.time_boost > 1.0:
@@ -545,7 +570,26 @@ class RetrievalService:
             ranked = self._with_neighbours(scope, ranked, limit=limit, as_of=as_of)
         if tuning.link_seeds:
             ranked = self._with_links(scope, ranked, as_of=as_of)
+        if narrowed:
+            # Neighbour and link additions are reads of their own: the filter applies to them too.
+            ranked = [item for item in ranked if keep(item.memory)]
         return ranked[:limit]
+
+    def _said_at(self, scope: Scope, memory: Memory, cache: dict[str, datetime]) -> datetime:
+        """When the memory's turn was said: ``message_time`` of its source, falling back to ``created_at``."""
+        cached = cache.get(memory.id)
+        if cached is not None:
+            return cached
+        moments: list[datetime] = []
+        for observation_id in memory.source_observation_ids:
+            try:
+                observation = self.repository.get_observation(scope, observation_id)
+            except NotFoundError:
+                continue
+            moments.append(message_time(observation.source, observation.created_at))
+        moment = min(moments) if moments else as_utc(memory.created_at)
+        cache[memory.id] = moment
+        return moment
 
     def _with_links(
         self, scope: Scope, ranked: list[RetrievalResult], *, as_of: datetime | None = None
