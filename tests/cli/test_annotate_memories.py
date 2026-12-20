@@ -6,6 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from severian.cli.app import cli
@@ -15,6 +16,12 @@ from severian.infrastructure.sqlite import SQLiteRepository
 SCOPE = Scope(tenant_id="kensei", profile_id="default", collection_id="profile", agent_id="default",
               session_id="shared")
 SAID = "2026-05-04T10:00:00+00:00"
+
+
+@pytest.fixture(autouse=True)
+def _text_rule_opt_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Handoff 2: the text rule is an explicit opt-in now; these tests pin that rule, not the declared field."""
+    monkeypatch.setenv("SEVERIAN_REMINDERS_FROM_TEXT", "1")
 
 
 def _store(folder: Path) -> dict[str, str]:

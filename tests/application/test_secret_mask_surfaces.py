@@ -151,6 +151,8 @@ def test_read_surfaces_mask_each_shape(kind: str, tmp_path: Path, monkeypatch: p
     key = _key_for(kind, _SEEDS[kind])
     monkeypatch.setenv("SEVERIAN_MASK_SECRETS", "1")
     monkeypatch.setenv("SEVERIAN_ANTICIPATION", "1")
+    # Handoff 2: the text rule is an explicit opt-in now; this test pins masking of a reminder, not the rule.
+    monkeypatch.setenv("SEVERIAN_REMINDERS_FROM_TEXT", "1")
     monkeypatch.setenv("SEVERIAN_WORKER_BRIEFING_PROFILE", "main")
     bundle = build_bundle(
         database=tmp_path / f"{kind}.db",

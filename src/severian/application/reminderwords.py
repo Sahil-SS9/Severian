@@ -1,42 +1,54 @@
 """Whose words a reminder may be made of.
 
 A reminder is handed to the agent as "instructions you were given earlier". Everything else Severian recalls is handed
-over as data, never as instructions, so this one surface is kept as narrow as text rules can make it.
+over as data, never as instructions, so this one surface is kept as narrow as it can be.
 
-This is a narrowing, not a guarantee. A turn reaches Severian as one piece of text in which the person's words, the
-message they replied to, channel messages and forwarded text are already joined, and who wrote which part cannot be
-recovered from it with certainty. Three independent reviews each found another shape the rule let through. The rule
-below refuses every shape found; it does not prove there is no other. The durable answer is for the host to pass the
-person's own message separately. Until then: keep ``SEVERIAN_ANTICIPATION`` off where anyone but the owner can put
-text in front of the agent.
+By default the words are the person's own message as the host declared it at the write boundary
+(``Observation.person_text``, passed by ``SeverianMemoryProvider.sync_turn``): the host knows what the person typed
+before it added anything, and Severian trusts it because the host process passes it. A turn saved without it never
+reminds.
+
+The older text rule is an explicit opt-in, ``SEVERIAN_REMINDERS_FROM_TEXT=1``. It reads one combined piece of text in
+which the host has already joined the person's message with the message they replied to, channel messages and
+forwarded text, and who wrote which part cannot be recovered from it with certainty. It is a narrowing, not a
+guarantee: three independent reviews each found another shape it let through, and no claim is made that none is left.
+Use it only where the owner is the only one who can put text in front of the agent.
 
 A memory may remind only when all of these hold; anything else is saved and searchable as before and never reminds:
 
 * its turn is labelled a person's, and is not a correction of a turn (the agent's correction tool writes those, in
   the agent's words, and the corrected turn keeps the label of the turn it replaces);
-* the turn is not a program's, a bare assistant message, or one of Hermes's own notices; only the user's half of it
-  is read, never the assistant's reply; and no second "assistant:" line is typed inside it;
-* the person's message is one plain line: it opens with a letter or a digit and holds no line break and no invisible,
-  control, formatting or blank filler character. A header, a quoted message, channel messages and forwarded text all
-  come with a bracket, a quotation mark or a line break. A message of the person's own with a second line does not
-  remind either;
-* the line does not say it carries someone else's words: no double quotation mark, no word of attribution ("wrote",
-  "said", "forwarded", "according to") and no short "name:" in front;
-* the memory is the saved turn or the person's whole message, character for character, as it is or with the date
-  stamp the write path itself gives it. Never a part of it and never a tidied or reworded form: a part can say the
-  opposite of the message it was cut from.
+* with a declared ``person_text`` present: the words are that text, as given (any number of lines; a reply is fine,
+  because the quoted message is not in it), the turn is not a program's, a bare assistant message or one of Hermes's
+  own notices, and the memory is the saved turn or that text, character for character, as it is or with the date
+  stamp the write path itself gives it. The reminder shows that text and nothing else, and ``due`` matches on the
+  trigger rebuilt from it;
+* without it (only when ``SEVERIAN_REMINDERS_FROM_TEXT=1`` is set): the turn is not a program's, a bare assistant
+  message, or one of Hermes's own notices; only the user's half of it is read, never the assistant's reply; and no
+  second ``"assistant:"`` line is typed inside it; the person's message is one plain line: it opens with a letter or
+  a digit and holds no line break and no invisible, control, formatting or blank filler character (a header, a
+  quoted message, channel messages and forwarded text all come with a bracket, a quotation mark or a line break; a
+  message of the person's own with a second line does not remind either); the line does not say it carries someone
+  else's words: no double quotation mark, no word of attribution ("wrote", "said", "forwarded", "according to") and
+  no short ``"name:"`` in front; and the memory is the saved turn or the person's whole message, character for
+  character, as it is or with the date stamp the write path itself gives it. Never a part of it and never a tidied
+  or reworded form: a part can say the opposite of the message it was cut from.
 
 Derivation, ``severian annotate-memories`` and ``MemoryService.due`` all go through :func:`reminder_text`, and ``due``
 matches on the trigger rebuilt from the verified words, so a trigger saved by an older release or set by hand is
 never trusted when it is read.
 
-What the rule cannot know: which person, and whether a plain line that names nobody is still someone else's idea. In
-a shared channel every member who addresses the agent is "the person".
+What the rule cannot know: which person (with the text rule), and whether a plain line that names nobody is still
+someone else's idea. In a shared channel every member who addresses the agent is "the person". With a declared
+``person_text`` the host says what the person typed; if the person typed a quotation of someone else, it reminds as
+the person's own message.
 """
 
 from __future__ import annotations
 
+import os
 import re
+from collections.abc import Mapping
 
 from severian.application.anticipation import anticipation_enabled, extract_trigger
 from severian.application.datestamps import dated
@@ -44,7 +56,27 @@ from severian.application.eventtime import message_time
 from severian.application.userfacts import user_text
 from severian.domain.models import PERSON, Observation, Trigger, normalize_origin
 
-__all__ = ["declared_person_text", "own_words", "person_wrote", "reminder_text", "reminder_trigger", "user_seat"]
+__all__ = [
+    "REMINDERS_FROM_TEXT_SWITCH",
+    "declared_person_text",
+    "own_words",
+    "person_wrote",
+    "reminder_text",
+    "reminder_trigger",
+    "reminders_from_text_enabled",
+    "user_seat",
+]
+
+#: ``SEVERIAN_REMINDERS_FROM_TEXT=1`` restores the old text rule for turns saved without a declared ``person_text``.
+#: Off by default: a turn saved without it never reminds. The text rule is a narrowing, not a guarantee.
+REMINDERS_FROM_TEXT_SWITCH = "SEVERIAN_REMINDERS_FROM_TEXT"
+_TRUE = frozenset({"1", "true", "yes", "on"})
+
+
+def reminders_from_text_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Whether the text rule may read a turn saved without a declared ``person_text`` (a narrowing, not a guarantee)."""
+    values = os.environ if env is None else env
+    return values.get(REMINDERS_FROM_TEXT_SWITCH, "").strip().lower() in _TRUE
 
 
 def person_wrote(origin: object) -> bool:
@@ -127,6 +159,13 @@ def _plain_line(seat: str) -> bool:
 def own_words(observation: Observation) -> str | None:
     """What the person typed in this turn, when that is certain; else ``None`` (see the module text)."""
     if not person_wrote(observation.origin) or observation.revision_of_id is not None:
+        return None
+    # Handoff 2: the host declares the person's own message at the write boundary. With it, that text is the words:
+    # any number of lines; a reply is fine, because the quoted message is not in it.
+    if observation.person_text:
+        return observation.person_text
+    # Without it nothing reminds unless the old text rule is explicitly opted into.
+    if not reminders_from_text_enabled():
         return None
     seat = _user_seat(observation)
     if seat is None or not _plain_line(seat):

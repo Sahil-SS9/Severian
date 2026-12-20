@@ -254,6 +254,8 @@ def make_bundle(tmp_path: Path, monkeypatch, *, on: bool, cues=None, cue_weight:
         monkeypatch.setenv("SEVERIAN_ANTICIPATION", "1")
     else:
         monkeypatch.delenv("SEVERIAN_ANTICIPATION", raising=False)
+    # Handoff 2: the text rule is an explicit opt-in now. These tests pin the text rule itself.
+    monkeypatch.setenv("SEVERIAN_REMINDERS_FROM_TEXT", "1")
     if cue_weight:
         monkeypatch.setenv("SEVERIAN_FUSION_CUE", cue_weight)
     else:
