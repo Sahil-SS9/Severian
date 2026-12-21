@@ -5,6 +5,8 @@ variables; see [docs/configuration.md](docs/configuration.md).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-22
+
 ### Security
 - **A reminder is made only from the person's own message, declared by the host** (`SEVERIAN_ANTICIPATION` stays the
   master switch, off by default; `SEVERIAN_REMINDERS_FROM_TEXT=1` restores the text rule). `Observation.person_text`
