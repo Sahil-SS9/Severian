@@ -1,0 +1,87 @@
+<svg xmlns='http://www.w3.org/2000/svg' width='1120' height='806' viewBox='0 0 1120 806' role='img' aria-labelledby='t d' font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif">
+<title id='t'>Severian architecture</title>
+<desc id='d'>Agents reach one memory service through five surfaces. The service checks the scope, writes to a canonical store and reads through rebuildable search indexes; a background worker derives memories from saved turns.</desc>
+<defs><marker id='a-line' viewBox='0 0 10 10' refX='8.5' refY='5' markerWidth='6.5' markerHeight='6.5' orient='auto-start-reverse'><path d='M0 0 L10 5 L0 10 z' fill='#94A0A6'/></marker><marker id='a-teal' viewBox='0 0 10 10' refX='8.5' refY='5' markerWidth='6.5' markerHeight='6.5' orient='auto-start-reverse'><path d='M0 0 L10 5 L0 10 z' fill='#5FC2BC'/></marker><marker id='a-indigo' viewBox='0 0 10 10' refX='8.5' refY='5' markerWidth='6.5' markerHeight='6.5' orient='auto-start-reverse'><path d='M0 0 L10 5 L0 10 z' fill='#A5A0FA'/></marker><marker id='a-amber' viewBox='0 0 10 10' refX='8.5' refY='5' markerWidth='6.5' markerHeight='6.5' orient='auto-start-reverse'><path d='M0 0 L10 5 L0 10 z' fill='#E9B25C'/></marker></defs>
+<rect x='0.75' y='0.75' width='1118.5' height='804.5' rx='16' fill='#10161B' stroke='#2D3942' stroke-width='1.5'/>
+<text x='40' y='44' font-size='14' fill='#B3B4AF' text-anchor='start' font-weight='600'>YOUR AGENTS AND APPS</text>
+<rect x='40' y='58' width='196' height='66' rx='12' fill='#1A232A' stroke='#2D3942' stroke-width='1.5'/>
+<text x='138' y='86' font-size='17' fill='#EDE4D9' text-anchor='middle' font-weight='600'>Hermes Agent</text>
+<text x='138' y='109' font-size='15' fill='#B3B4AF' text-anchor='middle'>memory provider</text>
+<rect x='251' y='58' width='196' height='66' rx='12' fill='#1A232A' stroke='#2D3942' stroke-width='1.5'/>
+<text x='349' y='86' font-size='17' fill='#EDE4D9' text-anchor='middle' font-weight='600'>MCP clients</text>
+<text x='349' y='109' font-size='15' fill='#B3B4AF' text-anchor='middle'>seven tools, stdio</text>
+<rect x='462' y='58' width='196' height='66' rx='12' fill='#1A232A' stroke='#2D3942' stroke-width='1.5'/>
+<text x='560' y='86' font-size='17' fill='#EDE4D9' text-anchor='middle' font-weight='600'>Python</text>
+<text x='560' y='109' font-size='15' fill='#B3B4AF' text-anchor='middle'>in-process</text>
+<rect x='673' y='58' width='196' height='66' rx='12' fill='#1A232A' stroke='#2D3942' stroke-width='1.5'/>
+<text x='771' y='86' font-size='17' fill='#EDE4D9' text-anchor='middle' font-weight='600'>HTTP API</text>
+<text x='771' y='109' font-size='15' fill='#B3B4AF' text-anchor='middle'>server and SDK</text>
+<rect x='884' y='58' width='196' height='66' rx='12' fill='#1A232A' stroke='#2D3942' stroke-width='1.5'/>
+<text x='982' y='86' font-size='17' fill='#EDE4D9' text-anchor='middle' font-weight='600'>CLI</text>
+<text x='982' y='109' font-size='15' fill='#B3B4AF' text-anchor='middle'>terminal commands</text>
+<path d='M138 124 V142 H982 V124 M349 124 V142 M560 124 V142 M771 124 V142' stroke='#94A0A6' stroke-width='2.2' fill='none'/>
+<path d='M560 142 L560 161' stroke='#94A0A6' stroke-width='2.2' fill='none' marker-end='url(#a-line)'/>
+<rect x='40' y='164' width='1040' height='174' rx='12' fill='#17302F' stroke='#5FC2BC' stroke-width='1.5'/>
+<text x='62' y='196' font-size='19' fill='#5FC2BC' text-anchor='start' font-weight='600'>Memory service</text>
+<text x='1058' y='196' font-size='15.5' fill='#B3B4AF' text-anchor='end'>every call names a scope: tenant / profile / collection / agent / session</text>
+<rect x='62' y='212' width='240' height='108' rx='12' fill='#1A232A' stroke='#2D3942' stroke-width='1.5'/>
+<rect x='76' y='230' width='4' height='20' rx='2' fill='#5FC2BC'/>
+<text x='90' y='246' font-size='18' fill='#EDE4D9' text-anchor='start' font-weight='600'>Save</text>
+<text x='90' y='273' font-size='15.5' fill='#B3B4AF' text-anchor='start'>normalise, hash,</text>
+<text x='90' y='296' font-size='15.5' fill='#B3B4AF' text-anchor='start'>label who wrote it</text>
+<rect x='314' y='212' width='240' height='108' rx='12' fill='#1A232A' stroke='#2D3942' stroke-width='1.5'/>
+<rect x='328' y='230' width='4' height='20' rx='2' fill='#5FC2BC'/>
+<text x='342' y='246' font-size='18' fill='#EDE4D9' text-anchor='start' font-weight='600'>Recall</text>
+<text x='342' y='273' font-size='15.5' fill='#B3B4AF' text-anchor='start'>hybrid search, then</text>
+<text x='342' y='296' font-size='15.5' fill='#B3B4AF' text-anchor='start'>a cited context block</text>
+<rect x='566' y='212' width='240' height='108' rx='12' fill='#1A232A' stroke='#2D3942' stroke-width='1.5'/>
+<rect x='580' y='230' width='4' height='20' rx='2' fill='#5FC2BC'/>
+<text x='594' y='246' font-size='18' fill='#EDE4D9' text-anchor='start' font-weight='600'>Correct and forget</text>
+<text x='594' y='273' font-size='15.5' fill='#B3B4AF' text-anchor='start'>new revision, erase</text>
+<text x='594' y='296' font-size='15.5' fill='#B3B4AF' text-anchor='start'>or permanent purge</text>
+<rect x='818' y='212' width='240' height='108' rx='12' fill='#1A232A' stroke='#2D3942' stroke-width='1.5'/>
+<rect x='832' y='230' width='4' height='20' rx='2' fill='#5FC2BC'/>
+<text x='846' y='246' font-size='18' fill='#EDE4D9' text-anchor='start' font-weight='600'>Operate</text>
+<text x='846' y='273' font-size='15.5' fill='#B3B4AF' text-anchor='start'>audit, doctor, export,</text>
+<text x='846' y='296' font-size='15.5' fill='#B3B4AF' text-anchor='start'>import, rollback</text>
+<rect x='40' y='430' width='292' height='176' rx='12' fill='#1A232A' stroke='#2D3942' stroke-width='1.5'/>
+<rect x='54' y='448' width='4' height='20' rx='2' fill='#A5A0FA'/>
+<text x='68' y='464' font-size='18' fill='#EDE4D9' text-anchor='start' font-weight='600'>Search indexes</text>
+<text x='68' y='491' font-size='15.5' fill='#B3B4AF' text-anchor='start'>Words: SQLite FTS5 (BM25)</text>
+<text x='68' y='514' font-size='15.5' fill='#B3B4AF' text-anchor='start'>Meaning: vectors in SQLite</text>
+<text x='68' y='537' font-size='15.5' fill='#B3B4AF' text-anchor='start'>or pgvector</text>
+<text x='68' y='560' font-size='15.5' fill='#B3B4AF' text-anchor='start'>Rebuildable at any time</text>
+<rect x='414' y='430' width='292' height='176' rx='12' fill='#EDE4D9' stroke='#EDE4D9' stroke-width='1.5'/>
+<text x='436' y='464' font-size='18' fill='#151C22' text-anchor='start' font-weight='600'>Canonical store</text>
+<text x='436' y='491' font-size='15.5' fill='#4F5A62' text-anchor='start'>SQLite or PostgreSQL</text>
+<text x='436' y='514' font-size='15.5' fill='#4F5A62' text-anchor='start'>Observations and memories</text>
+<text x='436' y='537' font-size='15.5' fill='#4F5A62' text-anchor='start'>Entities and relations</text>
+<text x='436' y='560' font-size='15.5' fill='#4F5A62' text-anchor='start'>Jobs, events, audit trail</text>
+<rect x='788' y='430' width='292' height='176' rx='12' fill='#1A232A' stroke='#2D3942' stroke-width='1.5'/>
+<rect x='802' y='448' width='4' height='20' rx='2' fill='#E9B25C'/>
+<text x='816' y='464' font-size='18' fill='#EDE4D9' text-anchor='start' font-weight='600'>Background worker</text>
+<text x='816' y='491' font-size='15.5' fill='#B3B4AF' text-anchor='start'>Derives memories and facts</text>
+<text x='816' y='514' font-size='15.5' fill='#B3B4AF' text-anchor='start'>Closes replaced facts, if on</text>
+<text x='816' y='537' font-size='15.5' fill='#B3B4AF' text-anchor='start'>Optional maintenance passes</text>
+<text x='816' y='560' font-size='15.5' fill='#B3B4AF' text-anchor='start'>You choose when it runs</text>
+<path d='M560 342 L560 424' stroke='#5FC2BC' stroke-width='2.2' fill='none' marker-end='url(#a-teal)'/>
+<text x='574' y='378' font-size='15.5' fill='#EDE4D9' text-anchor='start'>one transaction:</text>
+<text x='574' y='398' font-size='15.5' fill='#EDE4D9' text-anchor='start'>turn, jobs and audit row</text>
+<path d='M186 424 L186 344' stroke='#A5A0FA' stroke-width='2.2' fill='none' marker-end='url(#a-indigo)'/>
+<text x='200' y='378' font-size='15.5' fill='#EDE4D9' text-anchor='start'>ranked</text>
+<text x='200' y='398' font-size='15.5' fill='#EDE4D9' text-anchor='start'>candidates</text>
+<path d='M408 518 L338 518' stroke='#A5A0FA' stroke-width='2.2' fill='none' marker-end='url(#a-indigo)'/>
+<text x='373' y='502' font-size='15' fill='#EDE4D9' text-anchor='middle'>events</text>
+<path d='M712 490 L782 490' stroke='#E9B25C' stroke-width='2.2' fill='none' marker-end='url(#a-amber)'/>
+<text x='747' y='476' font-size='15' fill='#EDE4D9' text-anchor='middle'>jobs</text>
+<path d='M782 548 L712 548' stroke='#E9B25C' stroke-width='2.2' fill='none' marker-end='url(#a-amber)'/>
+<text x='747' y='572' font-size='15' fill='#EDE4D9' text-anchor='middle'>memories</text>
+<rect x='40' y='684' width='1040' height='90' rx='12' fill='#10161B' stroke='#94A0A6' stroke-width='1.5' stroke-dasharray='7 5'/>
+<text x='62' y='716' font-size='17' fill='#EDE4D9' text-anchor='start' font-weight='600'>Optional local models</text>
+<text x='62' y='744' font-size='15.5' fill='#B3B4AF' text-anchor='start'>Each one is a switch. With all of them off, Severian still runs fully offline.</text>
+<text x='1058' y='716' font-size='16' fill='#EDE4D9' text-anchor='end'>embeddings   ·   fact extraction   ·   re-ranker</text>
+<path d='M186 680 L186 612' stroke='#94A0A6' stroke-width='2.2' fill='none' marker-end='url(#a-line)' stroke-dasharray='6 5'/>
+<text x='200' y='652' font-size='15.5' fill='#B3B4AF' text-anchor='start'>embeddings</text>
+<path d='M934 680 L934 612' stroke='#94A0A6' stroke-width='2.2' fill='none' marker-end='url(#a-line)' stroke-dasharray='6 5'/>
+<text x='948' y='652' font-size='15.5' fill='#B3B4AF' text-anchor='start'>facts</text>
+</svg>

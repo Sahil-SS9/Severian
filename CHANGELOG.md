@@ -1,7 +1,7 @@
 # Changelog
 
 All notable changes to Severian. Dates are release dates (YYYY-MM-DD). Behaviour switches named here are environment
-variables; see the Configuration table in the [README](README.md).
+variables; see [docs/configuration.md](docs/configuration.md).
 
 ## [Unreleased]
 
@@ -90,6 +90,21 @@ variables; see the Configuration table in the [README](README.md).
   Hermes plugin already passed the embedding themselves and are unchanged. The standalone MCP server
   (`python -m severian.mcp`) now follows the variable too: if it is set there and the store was built in the hash
   space, startup reports the mismatch instead of writing hash vectors.
+
+### Added
+- **Search filters on every surface.** `kind`, `since` and `until` narrow a search before the result limit, on the
+  Hermes tool, MCP, the HTTP API and the CLI. MCP and the HTTP API also accept `view` (`now`, `history`, `changes`) and
+  `as_of`, as the Hermes tool already did. Unset, results are unchanged.
+- **Stale task notes leave the list** (`SEVERIAN_TASK_NOTE_STALE_DAYS`, off by default). A note not updated for that many
+  days is left out of list pages, which say how many were left out; `include_stale` shows them, `get` still returns one
+  by name, and updating it brings it back. Nothing is deleted.
+- **Recall numbers in `severian doctor`** (`--days N`, SQLite stores): recalls, items handed over, items used and empty
+  recalls, read from the recall ledger. With the ledger on, an empty recall is now recorded too.
+
+### Documentation
+- New README, architecture diagrams (light and dark, drawn by `scripts/render_diagrams.py`) and a settings reference in
+  `docs/configuration.md`. What `Memory.confidence` is, and is not, is written down in `docs/memory-engine.md`.
+- Benchmark runners moved to `scripts/benchmarks/`; the release gates and the working list moved to `docs/development/`.
 
 ## [0.6.11] - 2026-12-15
 
