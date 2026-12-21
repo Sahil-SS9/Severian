@@ -1,13 +1,14 @@
-"""Adversarial-27 with abstention floor enabled (capability demonstration)."""
+"""Run the adversarial-27 manifest on severian-sqlite (hash) and baseline."""
 
 import json
 import sys
 from pathlib import Path
 
-REPO_ROOT = Path("/home/kensei/repos/Severian")
+# File-relative repo root: this script lives in <repo>/scripts/.
+REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from severian.benchmarks.adapters import SeverianAdapter  # noqa: E402
+from severian.benchmarks.adapters import LexicalBaselineAdapter, SeverianAdapter  # noqa: E402
 from severian.benchmarks.manifest import load_manifest  # noqa: E402
 from severian.benchmarks.runner import BenchmarkRunner  # noqa: E402
 
@@ -19,9 +20,9 @@ runner = BenchmarkRunner(
         "severian-sqlite": SeverianAdapter(
             provider_id="severian-sqlite",
             backend="sqlite",
-            min_fused_score=0.05,
             min_coverage=0.4,
         ),
+        "baseline-lexical": LexicalBaselineAdapter(provider_id="baseline-lexical"),
     },
 )
 result = runner.run()
@@ -51,3 +52,24 @@ for pid, pr in result.results.items():
         prec = len(set(exp) & set(top)) / n
         if prec < 1.0:
             print(f"  FAIL {qid}: expected {exp}, top{n}={top}")
+
+out = {
+    "manifest_id": result.manifest_id,
+    "gate_passed": result.gate_passed,
+    "gate_failures": result.gate_failures,
+    "results": {
+        pid: {
+            "recall_at_10": pr.recall_at_10,
+            "mrr": pr.mrr,
+            "ndcg_at_10": pr.ndcg_at_10,
+            "citation_precision": pr.citation_precision,
+            "stale_fact_rate": pr.stale_fact_rate,
+            "temporal_accuracy": pr.temporal_accuracy,
+            "cross_scope_leakage": pr.cross_scope_leakage,
+            "unsupported_answer_rate": pr.unsupported_answer_rate,
+        }
+        for pid, pr in result.results.items()
+    },
+}
+with open("/tmp/adversarial-hash-result.json", "w") as f:
+    json.dump(out, f, indent=2)

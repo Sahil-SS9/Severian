@@ -199,7 +199,7 @@ class EmbeddingBakeoffRunner:
             "provider_id": provider_id,
             "manifest_path": str(self._manifest_path),
             "corpus_path": str(self._corpus_path) if self._corpus_path else None,
-            "lane_module": "scripts.run_embedding_benchmark",
+            "lane_module": "scripts.benchmarks.run_embedding_benchmark",
             "resource_caps": {
                 "cpus": int(spec.config.get("cpus", 0)) or None,
                 "mem_mb": int(spec.config.get("mem_mb", 0)) or None,
@@ -594,20 +594,20 @@ def _lane_child_entrypoint(payload: dict[str, Any]) -> None:
     # parents: [0]=benchmarks [1]=severian [2]=src [3]=repo root
     _repo_root = Path(__file__).resolve().parents[3]
     # Repo root FIRST: `scripts` is a namespace package (no __init__.py),
-    # so `from scripts.run_embedding_benchmark import ...` only resolves
+    # so `from scripts.benchmarks.run_embedding_benchmark import ...` only resolves
     # when the PARENT of scripts/ is on sys.path, not scripts/ itself.
     sys.path.insert(0, str(_repo_root))
     sys.path.insert(0, str(_repo_root / "src"))
-    sys.path.insert(0, str(_repo_root / "scripts"))
+    sys.path.insert(0, str(_repo_root / "scripts" / "benchmarks"))
 
-    from scripts.run_embedding_benchmark import (
+    from scripts.benchmarks.run_embedding_benchmark import (
         build_lane_factories,
     )
     from severian.benchmarks.manifest import load_manifest
 
     manifest = load_manifest(payload["manifest_path"])
     if payload.get("corpus_path"):
-        from scripts.run_embedding_benchmark import _inject_corpus
+        from scripts.benchmarks.run_embedding_benchmark import _inject_corpus
         manifest = _inject_corpus(manifest, Path(payload["corpus_path"]))
     factories = build_lane_factories(
         argparse_namespace(payload), manifest,

@@ -28,7 +28,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "scripts"))
+sys.path.insert(0, str(REPO_ROOT / "scripts" / "benchmarks"))
 
 import build_redacted_embedding_corpus as exporter  # noqa: E402
 

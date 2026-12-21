@@ -11,10 +11,10 @@ import tempfile
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from scripts.run_scale_benchmark import generate_corpus  # noqa: E402
+from scripts.benchmarks.run_scale_benchmark import generate_corpus  # noqa: E402
 from severian.benchmarks.adapters.severian import SeverianAdapter  # noqa: E402
 
 QUERY_SCOPE = "t/bench/c/bench-agent/bench-session"

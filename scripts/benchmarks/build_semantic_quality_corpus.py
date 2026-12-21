@@ -23,7 +23,7 @@ licence-cleared DETERMINISTIC SYNTHETIC corpus:
   is committed as-is) and a deterministic structural validator
   (validate_corpus) checks the mapping invariants.
 
-Output format is compatible with scripts/run_embedding_benchmark.py
+Output format is compatible with scripts/benchmarks/run_embedding_benchmark.py
 _inject_corpus: {"observations": [...], "query_pairs": [...], ...}.
 
 Privacy: aggregate checks print counts/hashes only. The content is
@@ -31,8 +31,8 @@ synthetic fiction; a secret/PII scan still runs and FAILS CLOSED on any
 hit (defence in depth).
 
 Usage:
-    uv run python scripts/build_semantic_quality_corpus.py --out /tmp/quality-corpus-v1.json
-    uv run python scripts/build_semantic_quality_corpus.py --validate <file>
+    uv run python scripts/benchmarks/build_semantic_quality_corpus.py --out /tmp/quality-corpus-v1.json
+    uv run python scripts/benchmarks/build_semantic_quality_corpus.py --validate <file>
 """
 from __future__ import annotations
 

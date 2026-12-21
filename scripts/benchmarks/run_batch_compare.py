@@ -20,7 +20,7 @@ command arguments. Absolute throughput is reported WITH a tolerance
 window, never as a single universally reproducible number.
 
 Usage:
-    uv run python scripts/run_batch_compare.py --chroma-venv /tmp/bench-compare-venv \
+    uv run python scripts/benchmarks/run_batch_compare.py --chroma-venv /tmp/bench-compare-venv \
         [--docs 200] [--reps 3] [--out /tmp/batch-compare]
 """
 from __future__ import annotations
@@ -39,7 +39,7 @@ from pathlib import Path
 from statistics import median
 from typing import Any
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from severian.benchmarks.adapters.severian import SeverianAdapter  # noqa: E402

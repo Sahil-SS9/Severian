@@ -2,7 +2,7 @@
 # Severian on OmniMemEval (October 2026)
 
 [Benchmarks index](README.md) · [Earlier internal round](competitor-round-2026-10.md) ·
-[Data file](omnimemeval/results-2026-10.json) · [Chart and table generator](../../scripts/bench_charts.py)
+[Data file](omnimemeval/results-2026-10.json) · [Chart and table generator](../../scripts/benchmarks/bench_charts.py)
 
 This page places Severian on the [OmniMemEval leaderboard](https://github.com/MemTensor/OmniMemEval/blob/main/docs/user_memory/results.md).
 Every other system's numbers are **OmniMemEval's own published records, copied verbatim** from its results page at
@@ -609,4 +609,4 @@ rate limits, so no failed model call reached either system.
 - Harness: OmniMemEval `f7476c5` plus the files in [`omnimemeval/`](omnimemeval/README.md): the Severian adapter, its
   tests, a three-line registration patch, and the optional LCM-X deadline patch, with the exact environment and commands.
 - Numbers on this page: [`omnimemeval/results-2026-10.json`](omnimemeval/results-2026-10.json); charts are generated from it
-  by [`scripts/bench_charts.py`](../../scripts/bench_charts.py) and a test fails if they drift apart.
+  by [`scripts/benchmarks/bench_charts.py`](../../scripts/benchmarks/bench_charts.py) and a test fails if they drift apart.

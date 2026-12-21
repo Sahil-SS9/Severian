@@ -15,7 +15,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "src"))
-sys.path.insert(0, str(REPO_ROOT / "scripts"))
+sys.path.insert(0, str(REPO_ROOT / "scripts" / "benchmarks"))
 
 from severian.benchmarks.adapters.severian import SeverianAdapter  # noqa: E402
 from severian.benchmarks.embedding_runner import EmbeddingBakeoffRunner  # noqa: E402
@@ -248,7 +248,7 @@ def test_red_release_gate_is_evaluated_and_persisted(tmp_path: Path) -> None:
 
 def test_red_no_unconditional_ok_printed(tmp_path: Path) -> None:
     """The CLI must not print 'ok' for lanes that failed their gate."""
-    src = (REPO_ROOT / "scripts/run_embedding_benchmark.py").read_text()
+    src = (REPO_ROOT / "scripts/benchmarks/run_embedding_benchmark.py").read_text()
     # The pre-repair code prints f"...{lane.vector_bytes_per_memory:>5.0f}  ok"
     # unconditionally for every non-skipped lane. That literal must go.
     assert "  ok\")" not in src and "  ok\"" not in src, (
@@ -265,7 +265,7 @@ def test_red_query_kinds_are_not_near_copy_prefixes(tmp_path: Path) -> None:
     """Audit HIGH 4: queries were the first 8 words of the source doc.
     A paraphrase must differ from its source; a crosslang pair must
     differ in script/language; temporal pairs need a time contrast."""
-    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    sys.path.insert(0, str(REPO_ROOT / "scripts" / "benchmarks"))
     from build_redacted_embedding_corpus import (  # type: ignore[import-not-found]
         CorpusObservation,
         _build_pairs,

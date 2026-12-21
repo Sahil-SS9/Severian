@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-spec = importlib.util.spec_from_file_location("bench_charts", ROOT / "scripts" / "bench_charts.py")
+spec = importlib.util.spec_from_file_location("bench_charts", ROOT / "scripts" / "benchmarks" / "bench_charts.py")
 assert spec and spec.loader
 bc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bc)

@@ -1,6 +1,6 @@
 """Time search per Step 2 sub-change on a synthetic conversation store (p50/p95 ms).
 
-Usage: python scripts/bench_search_tuning.py [turns]   (default 400 turns over 20 conversations)
+Usage: python scripts/benchmarks/bench_search_tuning.py [turns]   (default 400 turns over 20 conversations)
 """
 
 from __future__ import annotations

@@ -1,7 +1,7 @@
 """Run the embedding bake-off (zero-debt plan, Task 1.2/1.3) — repaired.
 
 Usage:
-    uv run python scripts/run_embedding_benchmark.py \
+    uv run python scripts/benchmarks/run_embedding_benchmark.py \
         --manifest docs/benchmarks/manifest-embedding-v1.json \
         --corpus /tmp/severian-corpus-*/corpus.json \
         --out /tmp/zero-debt-embedding \
@@ -32,9 +32,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "src"))
-sys.path.insert(0, str(REPO_ROOT / "scripts"))
+sys.path.insert(0, str(REPO_ROOT / "scripts" / "benchmarks"))
 
 from bench_provenance import collect_provenance  # noqa: E402
 

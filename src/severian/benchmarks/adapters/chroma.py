@@ -3,7 +3,7 @@
 Self-hosted / open-source external provider lane. ChromaDB is imported
 lazily so the Severian core package never depends on it; the adapter is
 only usable when ``chromadb`` is importable in the runtime environment
-(see ``scripts/run_benchmark.py`` which activates the comparison venv).
+(see ``scripts/benchmarks/run_benchmark.py`` which activates the comparison venv).
 
 Security note: ChromaDB 1.5.9 has an unpatched critical pre-auth RCE
 (CVE-2026-45829, CVSS 10.0). This adapter uses the PersistentClient in

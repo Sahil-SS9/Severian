@@ -1,6 +1,6 @@
 """Task 4.3 evidence: sqlite-vec vs optimised pure-Python exact top-k.
 
-Same corpus and query as scripts/bench_topk.py (50k x 256-dim float32)
+Same corpus and query as scripts/benchmarks/bench_topk.py (50k x 256-dim float32)
 so the numbers are directly comparable. sqlite-vec is used in its
 default exact (brute-force) mode — an ANN index is NOT accepted for
 speed alone; this measures the maintained-extension path.
@@ -15,7 +15,7 @@ from pathlib import Path
 
 import sqlite_vec
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 from severian.domain.models import Memory, Scope  # noqa: E402
 from severian.infrastructure.vector import HashEmbedding, LocalVectorIndex  # noqa: E402

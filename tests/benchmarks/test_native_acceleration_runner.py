@@ -28,7 +28,7 @@ from typing import Any
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = REPO_ROOT / "scripts/benchmark_native_acceleration.py"
+SCRIPT = REPO_ROOT / "scripts/benchmarks/benchmark_native_acceleration.py"
 
 _NATIVE_AVAILABLE = True
 try:  # pragma: no cover - import probe

@@ -1,6 +1,6 @@
 """Render the OmniMemEval 2026-10 benchmark charts (plain SVG) and leaderboard tables (Markdown).
 
-    python scripts/bench_charts.py            # reads docs/benchmarks/omnimemeval/results-2026-10.json
+    python scripts/benchmarks/bench_charts.py            # reads docs/benchmarks/omnimemeval/results-2026-10.json
                                               # writes docs/benchmarks/img/*.svg and refreshes every
                                               # <!-- board:KEY --> ... <!-- /board:KEY --> block in the docs
 
@@ -13,7 +13,7 @@ import re
 from html import escape
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "docs" / "benchmarks" / "omnimemeval" / "results-2026-10.json"
 OUT = ROOT / "docs" / "benchmarks" / "img"
 

@@ -5,10 +5,10 @@ candidate SHA, dirty-patch identity if any, corpus/manifest hash, exact
 model revision, runtime versions, hardware fingerprint, command, seed,
 repetitions and skipped lanes.
 
-Current state: scripts/run_scale_benchmark.py records git_sha, corpus
+Current state: scripts/benchmarks/run_scale_benchmark.py records git_sha, corpus
 hash and seed only. This test proves the missing fields before the
 script is extended. The same requirement applies to the dreaming scale
-lane (scripts/run_dreaming_scale.py).
+lane (scripts/benchmarks/run_dreaming_scale.py).
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = REPO_ROOT / "scripts" / "run_scale_benchmark.py"
+SCRIPT = REPO_ROOT / "scripts" / "benchmarks" / "run_scale_benchmark.py"
 
 REQUIRED_PROVENANCE = {
     "repro": {
@@ -73,7 +73,7 @@ def _run_tiny_dreaming(out_dir: Path) -> dict[str, Any]:
     result = subprocess.run(
         [
             sys.executable,
-            str(REPO_ROOT / "scripts" / "run_dreaming_scale.py"),
+            str(REPO_ROOT / "scripts" / "benchmarks" / "run_dreaming_scale.py"),
             "--max-bucket",
             "1000",
             "--out",

@@ -5,7 +5,7 @@ reports ingest throughput (docs/sec) and query latency (p50/p95/p99) per
 bucket. Evidence lands in docs/benchmarks/evidence/<date>/scale-*.json.
 
 Usage:
-    uv run python scripts/run_scale_benchmark.py \
+    uv run python scripts/benchmarks/run_scale_benchmark.py \
         --chroma-venv /tmp/bench-compare-venv \
         --pg-dsn "postgresql://severian:severian@127.0.0.1:54329/severian" \
         [--max-bucket 10000] [--out /tmp/scale]
@@ -25,13 +25,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from severian.benchmarks.adapters.baseline import LexicalBaselineAdapter  # noqa: E402
 from severian.benchmarks.adapters.severian import SeverianAdapter  # noqa: E402
 
-sys.path.insert(0, str(REPO_ROOT / "scripts"))
+sys.path.insert(0, str(REPO_ROOT / "scripts" / "benchmarks"))
 from bench_provenance import collect_provenance, corpus_hash  # noqa: E402
 
 BUCKETS = (1_000, 10_000, 100_000)

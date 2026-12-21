@@ -14,7 +14,7 @@ Measures, on deterministic synthetic scopes:
    Reports jobs processed, time, per-job ms and queue-emptied proof.
 
 Evidence lands under an owned output dir with full provenance (quality
-rule 4) via scripts/bench_provenance.py.
+rule 4) via scripts/benchmarks/bench_provenance.py.
 """
 from __future__ import annotations
 
@@ -30,9 +30,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "src"))
-sys.path.insert(0, str(REPO_ROOT / "scripts"))
+sys.path.insert(0, str(REPO_ROOT / "scripts" / "benchmarks"))
 
 from bench_provenance import collect_provenance  # noqa: E402
 

@@ -11,7 +11,7 @@ constants. The point is the COST CURVE (how the pairwise duplicate
 detection scales), not a throughput claim.
 
 Usage:
-    uv run python scripts/run_dreaming_scale.py [--max-bucket 10000]
+    uv run python scripts/benchmarks/run_dreaming_scale.py [--max-bucket 10000]
 """
 from __future__ import annotations
 
@@ -26,9 +26,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "src"))
-sys.path.insert(0, str(REPO_ROOT / "scripts"))
+sys.path.insert(0, str(REPO_ROOT / "scripts" / "benchmarks"))
 
 from bench_provenance import collect_provenance  # noqa: E402
 

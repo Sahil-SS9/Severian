@@ -2,7 +2,7 @@
 """Run the Severian provider-comparison benchmark and write evidence.
 
 Usage:
-    python scripts/run_benchmark.py --manifest docs/benchmarks/manifest-v1.json \
+    python scripts/benchmarks/run_benchmark.py --manifest docs/benchmarks/manifest-v1.json \
         [--out docs/benchmarks/evidence/2026-08-02] \
         [--chroma-venv /tmp/bench-compare-venv] \
         [--pg-dsn postgresql://severian:severian@127.0.0.1:54329/severian]
@@ -31,7 +31,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from severian.benchmarks.adapters import LexicalBaselineAdapter, SeverianAdapter  # noqa: E402

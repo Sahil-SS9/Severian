@@ -201,4 +201,4 @@ the store every profile shares, so it needs its own design and migration. Live
 exposure is small today: two `observation.revise` events ever, zero memory-path
 corrections, zero active memories with a superseded source.
 
-Tracked as W-2 in `WORKTODO.md`.
+Tracked as W-2 in [development/WORKTODO.md](development/WORKTODO.md).

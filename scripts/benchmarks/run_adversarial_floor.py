@@ -1,19 +1,17 @@
-"""Run adversarial-27 with Granite R2 embeddings (semantic zone test)."""
+"""Adversarial-27 with abstention floor enabled (capability demonstration)."""
 
 import json
 import sys
 from pathlib import Path
 
-REPO_ROOT = Path("/home/kensei/repos/Severian")
+REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from severian.benchmarks.adapters import SeverianAdapter  # noqa: E402
 from severian.benchmarks.manifest import load_manifest  # noqa: E402
 from severian.benchmarks.runner import BenchmarkRunner  # noqa: E402
-from severian.infrastructure.granite_embedding import GraniteR2Embedding  # noqa: E402
 
 manifest = load_manifest(REPO_ROOT / "docs/benchmarks/manifest-adversarial-v1.json")
-embedding = GraniteR2Embedding().or_hash()
 runner = BenchmarkRunner(
     manifest=manifest,
     allow_missing=True,
@@ -21,7 +19,8 @@ runner = BenchmarkRunner(
         "severian-sqlite": SeverianAdapter(
             provider_id="severian-sqlite",
             backend="sqlite",
-            embedding=embedding,
+            min_fused_score=0.05,
+            min_coverage=0.4,
         ),
     },
 )

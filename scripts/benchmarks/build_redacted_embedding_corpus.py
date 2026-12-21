@@ -20,7 +20,7 @@ test_build_redacted_embedding_corpus.py):
 - The source DB is never modified; cleanup touches only the owned root.
 
 Usage:
-    python scripts/build_redacted_embedding_corpus.py \
+    python scripts/benchmarks/build_redacted_embedding_corpus.py \
         --source /path/to/sessions.db --query-pairs 120 --seed 7
 """
 from __future__ import annotations
