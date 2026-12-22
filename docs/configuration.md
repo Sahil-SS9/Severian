@@ -76,6 +76,7 @@ Applied when a question is asked.
 | `SEVERIAN_DROP_EMPTY` | off (**recommended on**) | Results that carry nothing an answer can use (a note that only names the user, a note about the conversation, a bare question with no reply) move behind every other result. They are never removed, so a small scope keeps all its results |
 | `SEVERIAN_ASSISTANT_WEIGHTS` | off | With message units on, the assistant's own earlier lines rank below the user's and carry the label "the assistant's own words, not confirmed by the user". A question about what the assistant said is left alone |
 | `SEVERIAN_INDEX_PROGRAM_TURNS` | off | `1` keeps memories written only by programs (origin `program`: a scheduler's or the kanban board's prompts, Hermes's own notices, the replies to them, Severian's maintenance markers) in the indexes and in recall, as before 0.6.9. Off, they stay in the store, in history and in `get` but out of search and every recall path |
+| `SEVERIAN_FTS_DISTINCT_TERMS` | off (**`long` recommended**) | How a repeated word is searched. Off sends every repeat, which makes a very long message slow to search. `long` sends each word once when a message has more than 256 search words, and leaves shorter messages exactly as they are. `1` does it for every message, which changes the order of some results |
 | `SEVERIAN_RECALL_DEADLINE_MS` | unset (no limit) | A time limit for one recall. When it passes, the recall stops and the turn continues without it |
 
 ## The context block

@@ -5,6 +5,14 @@ variables; see [docs/configuration.md](docs/configuration.md).
 
 ## [Unreleased]
 
+### Added
+- **`SEVERIAN_FTS_DISTINCT_TERMS=long` keeps recall quick on very long messages.** An agent's opening prompt can run to
+  100,000 characters, and the word search ranked every repeat of every word, so such a recall could outlast the host's
+  time limit and the agent started without its memory. With `long`, a message of more than 256 search words sends each
+  word once; a shorter message is searched exactly as before. On a private store, 57 prompts that had passed an 8-second
+  limit then took 1.7 seconds at the median, with 2 still over it, and 210 ordinary messages returned identical text. Off
+  by default; `1` still does it for every message.
+
 ## [0.7.0] - 2026-12-22
 
 ### Security

@@ -3,7 +3,8 @@
 A long message repeats words: the 7,823-character turn in the sample has 1,084 tokens but 232
 distinct words, and the product sends every token as its own OR term. Sending each word once makes
 the ranking pass cheaper, but it changes ranking (a repeated word currently weights the term by
-repetition), so it is a switch, off by default, and byte-identical when off.
+repetition), so it is a switch, off by default, and byte-identical when off. ``long`` does it only for a
+query of more than ``LONG_QUERY_TERMS`` terms and leaves every shorter query as it is.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from severian.domain.models import Memory, Scope
-from severian.infrastructure.fts import FTS5Index
+from severian.infrastructure.fts import LONG_QUERY_TERMS, FTS5Index
 
 SCOPE = Scope(
     tenant_id="t1",
@@ -100,3 +101,27 @@ def test_switch_on_keeps_a_single_repeated_word_searchable(tmp_path: Path, monke
     single = index.search(SCOPE, "alpha", limit=5)
     assert [hit.memory_id for hit in repeated] == [hit.memory_id for hit in single]
     index.close()
+
+
+def test_long_leaves_a_query_at_the_limit_exactly_as_it_is(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``long``: up to LONG_QUERY_TERMS terms the query is today's, repeats included, byte for byte."""
+    at_limit = " ".join(["alpha", "beta"] * (LONG_QUERY_TERMS // 2))
+    monkeypatch.delenv("SEVERIAN_FTS_DISTINCT_TERMS", raising=False)
+    off = FTS5Index._match_query(at_limit)
+    assert off.count(" OR ") == LONG_QUERY_TERMS - 1
+    monkeypatch.setenv("SEVERIAN_FTS_DISTINCT_TERMS", "long")
+    assert FTS5Index._match_query(at_limit) == off
+
+
+def test_long_sends_each_word_once_above_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``long``: one term more and each word is sent once, in first-seen order, as the switch at 1 does."""
+    over = " ".join(["alpha", "beta"] * (LONG_QUERY_TERMS // 2) + ["Alpha"])
+    monkeypatch.setenv("SEVERIAN_FTS_DISTINCT_TERMS", " Long ")
+    assert FTS5Index._match_query(over) == '"alpha" OR "beta"'
+
+
+def test_long_counts_the_words_that_are_searched(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Words that are never searched ("the", "and") do not make a query long."""
+    padded = " ".join(["alpha", "alpha"] + ["the", "and"] * LONG_QUERY_TERMS)
+    monkeypatch.setenv("SEVERIAN_FTS_DISTINCT_TERMS", "long")
+    assert FTS5Index._match_query(padded) == '"alpha" OR "alpha"'

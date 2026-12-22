@@ -43,9 +43,17 @@ def _restrict_private(path: str | Path) -> None:
             pass
 
 
-def _distinct_terms_enabled() -> bool:
-    """``SEVERIAN_FTS_DISTINCT_TERMS``: send each query word once (R-21b). Off: today's behaviour."""
-    return os.environ.get("SEVERIAN_FTS_DISTINCT_TERMS", "").strip().lower() in {"1", "true", "on", "yes"}
+#: ``SEVERIAN_FTS_DISTINCT_TERMS=long`` sends each word once only above this many search terms.
+LONG_QUERY_TERMS = 256
+
+
+def _send_each_word_once(term_count: int) -> bool:
+    """``SEVERIAN_FTS_DISTINCT_TERMS``: whether a query of this many terms sends each word once (R-21b).
+
+    ``1`` does it for every query, ``long`` only above :data:`LONG_QUERY_TERMS`, and anything else never does.
+    """
+    value = os.environ.get("SEVERIAN_FTS_DISTINCT_TERMS", "").strip().lower()
+    return value in {"1", "true", "on", "yes"} or (value == "long" and term_count > LONG_QUERY_TERMS)
 
 
 class FTS5Index:
@@ -251,7 +259,7 @@ class FTS5Index:
             for token in re.findall(r"[\w]+", query, flags=re.UNICODE)
             if token.casefold() not in operator_tokens and token.casefold() not in _STOPWORDS
         ]
-        if _distinct_terms_enabled():
+        if _send_each_word_once(len(tokens)):
             # R-21b: a long message repeats words (the 7,823-character sample turn is 1,084 tokens and
             # 232 distinct words), and every token becomes its own OR term. One term per distinct word is
             # cheaper, but it changes ranking, so it is a switch: off sends exactly the terms above.
