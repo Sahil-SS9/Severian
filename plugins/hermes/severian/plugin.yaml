@@ -1,9 +1,18 @@
 name: severian
-version: 0.7.0
+version: 0.7.1
 description: "Severian local-first memory — canonical observations, five-dimensional scope, and private derivation."
+requires_hermes: ">=1.1.0"
 pip_dependencies: []
 requires_env:
   - name: SEVERIAN_DSN
     description: "Optional: a PostgreSQL connection string. Leave blank to use the local SQLite store."
     secret: true
 provides_hooks: []
+provides_tools:
+  - severian_correct
+  - severian_forget
+  - severian_get_observation
+  - severian_ingest
+  - severian_search
+  - severian_search_shared
+  - severian_task_progress

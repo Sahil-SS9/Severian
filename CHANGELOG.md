@@ -5,6 +5,14 @@ variables; see [docs/configuration.md](docs/configuration.md).
 
 ## [Unreleased]
 
+## [0.7.1] - 2027-01-01
+
+### Changed
+- **The Hermes plugin uses the Python plugin SDK** (`plugin = hermes_sdk.Plugin()` with
+  `plugin.memory(SeverianMemoryProvider)`) instead of `register(ctx)`, which the Hermes plugin catalog requires from
+  31 January 2027. The provider, its seven tools and `SEVERIAN_DSN` are unchanged. The plugin now needs Hermes 1.1.0
+  or newer; the `severian` package itself is unchanged apart from its version.
+
 ## [0.7.0] - 2026-12-22
 
 ### Security

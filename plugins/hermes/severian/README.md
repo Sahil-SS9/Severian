@@ -1,6 +1,7 @@
 # Severian memory plugin (for Hermes Agent)
 
-Drop-in memory provider for Hermes. Install from the plugin catalog:
+Drop-in memory provider for Hermes 1.1.0 or newer (it declares itself with the Hermes Python plugin SDK).
+Install from the plugin catalog:
 
 ```bash
 hermes plugins install severian
