@@ -26,8 +26,12 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.fixture
-def hermes_plugins():
+def hermes_plugins(monkeypatch):
     """Load the real Hermes memory-plugin loader in isolation."""
+    # The adapter picks its base class on first import, and other tests import it without
+    # Hermes: import it afresh here, as the plugin does inside Hermes.
+    monkeypatch.delitem(sys.modules, "severian.integrations.hermes", raising=False)
+    monkeypatch.delattr("severian.integrations.hermes", raising=False)
     importlib.invalidate_caches()
     sys.path.insert(0, str(HERMES_SRC))
     yield importlib.import_module("plugins.memory")
