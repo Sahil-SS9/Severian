@@ -12,6 +12,7 @@ package version this directory's ``pyproject.toml`` pins, from PyPI.
 from __future__ import annotations
 
 from hermes_sdk import Plugin
+
 from severian.integrations.hermes import SeverianMemoryProvider
 
 plugin = Plugin()
