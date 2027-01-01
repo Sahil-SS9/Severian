@@ -1,6 +1,7 @@
 name: severian
-version: 0.7.0
+version: 0.7.1
 description: "Severian local-first memory — canonical observations, five-dimensional scope, and private derivation."
+requires_hermes: ">=1.1.0"
 pip_dependencies: []
 requires_env:
   - name: SEVERIAN_DSN
