@@ -7,3 +7,11 @@ requires_env:
     description: "Optional: a PostgreSQL connection string. Leave blank to use the local SQLite store."
     secret: true
 provides_hooks: []
+provides_tools:
+  - severian_correct
+  - severian_forget
+  - severian_get_observation
+  - severian_ingest
+  - severian_search
+  - severian_search_shared
+  - severian_task_progress
